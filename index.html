@@ -1,54 +1,90 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>VoiceFlow</title>
     <style>
-      *, *::before, *::after { margin:0; padding:0; box-sizing:border-box; }
-      html, body, #root { height:100%; width:100%; background:#09090b; }
+      *,
+      *::before,
+      *::after {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body,
+      #root {
+        height: 100%;
+        width: 100%;
+        background: #09090b;
+      }
       /* Overlay window needs a fully transparent background so the pill
          floats without a black rectangle behind it. */
-      html.overlay-mode, html.overlay-mode body, html.overlay-mode #root {
+      html.overlay-mode,
+      html.overlay-mode body,
+      html.overlay-mode #root {
         background: transparent !important;
       }
       #loader {
-        display:flex; flex-direction:column; align-items:center; justify-content:center;
-        height:100%; gap:20px; font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',system-ui,sans-serif;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        height: 100%;
+        gap: 20px;
+        font-family:
+          -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif;
         animation: fadeIn 0.3s ease-out;
       }
-      #loader .icon {
-        width:48px; height:48px; border-radius:12px;
-        background:linear-gradient(135deg, #0a84ff 0%, #0066d6 100%);
-        display:flex; align-items:center; justify-content:center;
-        box-shadow:0 8px 32px rgba(10,132,255,0.25);
+      #loader .icon-img {
+        width: 48px;
+        height: 48px;
+        border-radius: 12px;
+        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
       }
-      #loader .icon svg { width:24px; height:24px; color:#fff; }
-      #loader .brand { font-size:15px; font-weight:600; color:#fafafa; letter-spacing:-0.01em; }
+      #loader .brand {
+        font-size: 15px;
+        font-weight: 600;
+        color: #fafafa;
+        letter-spacing: -0.01em;
+      }
       #loader .bar-track {
-        width:120px; height:2px; border-radius:2px; background:rgba(255,255,255,0.06); overflow:hidden;
+        width: 120px;
+        height: 2px;
+        border-radius: 2px;
+        background: rgba(255, 255, 255, 0.06);
+        overflow: hidden;
       }
       #loader .bar-fill {
-        height:100%; width:40%; border-radius:2px; background:#0a84ff;
+        height: 100%;
+        width: 40%;
+        border-radius: 2px;
+        background: #0a84ff;
         animation: slide 1.2s ease-in-out infinite;
       }
-      @keyframes fadeIn { from { opacity:0; } to { opacity:1; } }
+      @keyframes fadeIn {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
       @keyframes slide {
-        0% { transform:translateX(-100%); }
-        100% { transform:translateX(350%); }
+        0% {
+          transform: translateX(-100%);
+        }
+        100% {
+          transform: translateX(350%);
+        }
       }
     </style>
   </head>
   <body>
     <div id="root">
       <div id="loader">
-        <div class="icon">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
-            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-            <line x1="12" x2="12" y1="19" y2="22"/>
-          </svg>
-        </div>
+        <img class="icon-img" src="icon-128.png" alt="VoiceFlow" />
         <span class="brand">VoiceFlow</span>
         <div class="bar-track"><div class="bar-fill"></div></div>
       </div>

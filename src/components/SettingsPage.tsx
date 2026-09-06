@@ -10,13 +10,13 @@ import {
   CheckCircle2,
   BrainCircuit,
   Loader2,
-  Volume2,
   History as HistoryIcon,
   BookOpen,
   Settings as SettingsIcon,
   Cpu,
   Keyboard,
   Palette,
+  SlidersHorizontal,
   Info,
 } from "lucide-react";
 import HistoryPanel from "./HistoryPanel";
@@ -53,6 +53,11 @@ interface SettingsData {
   auto_start: boolean;
   theme: string;
   recording_mode: "hold" | "toggle";
+  overlay_show_rec_dot: boolean;
+  overlay_show_timer: boolean;
+  overlay_show_waveform: boolean;
+  overlay_show_mic: boolean;
+  overlay_show_app_icon: boolean;
 }
 
 const DOWNLOAD_CONFIRM_BYTES = 50 * 1024 * 1024; // 50 MB
@@ -164,6 +169,7 @@ type SectionKey =
   | "microphone"
   | "hotkey"
   | "theme"
+  | "overlay"
   | "dictionary"
   | "history"
   | "about";
@@ -174,6 +180,7 @@ const SECTION_META: Record<SectionKey, { label: string; icon: LucideIcon }> = {
   microphone: { label: "Microphone", icon: Mic },
   hotkey: { label: "Hotkey", icon: Keyboard },
   theme: { label: "Theme", icon: Palette },
+  overlay: { label: "Overlay", icon: SlidersHorizontal },
   dictionary: { label: "Dictionary", icon: BookOpen },
   history: { label: "History", icon: HistoryIcon },
   about: { label: "About", icon: Info },
@@ -181,7 +188,10 @@ const SECTION_META: Record<SectionKey, { label: string; icon: LucideIcon }> = {
 
 function splitHotkey(hotkey: string): string[] {
   if (!hotkey) return [];
-  return hotkey.split("+").map((p) => p.trim()).filter(Boolean);
+  return hotkey
+    .split("+")
+    .map((p) => p.trim())
+    .filter(Boolean);
 }
 
 export default function SettingsPage({
@@ -203,6 +213,11 @@ export default function SettingsPage({
     auto_start: false,
     theme: "system",
     recording_mode: "hold",
+    overlay_show_rec_dot: false,
+    overlay_show_timer: true,
+    overlay_show_waveform: true,
+    overlay_show_mic: false,
+    overlay_show_app_icon: false,
   });
   const [loaded, setLoaded] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -214,21 +229,20 @@ export default function SettingsPage({
   const [microphones, setMicrophones] = useState<MicrophoneInfo[]>([]);
   const [invokeError, setInvokeError] = useState<string | null>(null);
   const [modelStatus, setModelStatus] = useState<Record<string, ModelStatus>>({});
-  const [downloadRequest, setDownloadRequest] = useState<{ model_size: string; at: number } | null>(null);
+  const [downloadRequest, setDownloadRequest] = useState<{ model_size: string; at: number } | null>(
+    null,
+  );
   const downloadTimeoutRef = useRef<number | null>(null);
 
-  const handleHotkeyCapture = useCallback(
-    (e: React.KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const combo = formatKeyCombo(e);
-      if (combo) {
-        setSettings((s) => ({ ...s, hotkey: combo }));
-        setCapturingHotkey(false);
-      }
-    },
-    []
-  );
+  const handleHotkeyCapture = useCallback((e: React.KeyboardEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const combo = formatKeyCombo(e);
+    if (combo) {
+      setSettings((s) => ({ ...s, hotkey: combo }));
+      setCapturingHotkey(false);
+    }
+  }, []);
 
   const doPreload = useCallback(() => {
     setPreloadStatus("loading");
@@ -247,9 +261,7 @@ export default function SettingsPage({
       })
       .catch(console.error);
 
-    invoke<MicrophoneInfo[]>("get_microphones")
-      .then(setMicrophones)
-      .catch(console.error);
+    invoke<MicrophoneInfo[]>("get_microphones").then(setMicrophones).catch(console.error);
   }, []);
 
   /* ── Model status: fetch on section open + refresh on download events ── */
@@ -282,17 +294,17 @@ export default function SettingsPage({
     track(
       listen("model-download-complete", () => {
         refreshModelStatus();
-      }) as Promise<() => void>
+      }) as Promise<() => void>,
     );
     track(
       listen("model-download-error", () => {
         refreshModelStatus();
-      }) as Promise<() => void>
+      }) as Promise<() => void>,
     );
     track(
       listen("model-download-cancelled", () => {
         refreshModelStatus();
-      }) as Promise<() => void>
+      }) as Promise<() => void>,
     );
 
     return () => {
@@ -446,6 +458,7 @@ export default function SettingsPage({
     "microphone",
     "hotkey",
     "theme",
+    "overlay",
     "dictionary",
     "history",
     "about",
@@ -469,14 +482,12 @@ export default function SettingsPage({
         {/* Brand */}
         <div className="px-4 pt-9 pb-4">
           <div className="flex items-center gap-2.5">
-            <div
-              className="w-8 h-8 rounded-lg flex items-center justify-center shadow-sm"
-              style={{
-                background: "linear-gradient(135deg, var(--accent), var(--primary-container))",
-              }}
-            >
-              <Volume2 size={16} color="#ffffff" strokeWidth={2.5} />
-            </div>
+            <img
+              src="icon-32.png"
+              alt="VoiceFlow"
+              draggable={false}
+              className="w-8 h-8 rounded-lg shadow-sm"
+            />
             <div>
               <h1 className="text-headline-sm font-bold text-on-surface leading-tight">
                 VoiceFlow
@@ -502,7 +513,7 @@ export default function SettingsPage({
         </nav>
 
         {/* Footer hint */}
-        <div className="px-4 pb-4 pt-2 border-t border-subtle">
+        <div className="px-4 pb-4 pt-2 border-t" style={{ borderTopColor: "var(--border-subtle)" }}>
           <div className="flex items-center gap-2 text-caption text-text-faint">
             <Mic size={11} />
             <span className="truncate">{settings.hotkey || "No hotkey"}</span>
@@ -513,7 +524,10 @@ export default function SettingsPage({
       {/* ── Main content area ── */}
       <main className="flex-1 flex flex-col h-full overflow-hidden relative">
         {/* Inner toolbar */}
-        <div className="h-11 flex items-center px-margin-window border-b border-subtle justify-between shrink-0 mt-7">
+        <div
+          className="h-11 flex items-center px-margin-window border-b justify-between shrink-0 mt-7"
+          style={{ borderBottomColor: "var(--border-subtle)" }}
+        >
           <h1 className="text-headline-sm text-on-surface font-semibold">
             {SECTION_META[activeSection].label}
           </h1>
@@ -610,7 +624,10 @@ export default function SettingsPage({
                   <p className="text-xs font-medium" style={{ color: "var(--danger)" }}>
                     Recording failed
                   </p>
-                  <p className="text-[11px] mt-1 break-words" style={{ color: "var(--text-muted)" }}>
+                  <p
+                    className="text-[11px] mt-1 break-words"
+                    style={{ color: "var(--text-muted)" }}
+                  >
                     {recordingError}
                   </p>
                 </div>
@@ -634,7 +651,10 @@ export default function SettingsPage({
                   <p className="text-xs font-medium" style={{ color: "var(--danger)" }}>
                     Download failed
                   </p>
-                  <p className="text-[11px] mt-1 break-words" style={{ color: "var(--text-muted)" }}>
+                  <p
+                    className="text-[11px] mt-1 break-words"
+                    style={{ color: "var(--text-muted)" }}
+                  >
                     {invokeError}
                   </p>
                   <button
@@ -661,9 +681,7 @@ export default function SettingsPage({
                   >
                     <AppleSwitch
                       checked={settings.auto_start}
-                      onChange={() =>
-                        setSettings((s) => ({ ...s, auto_start: !s.auto_start }))
-                      }
+                      onChange={() => setSettings((s) => ({ ...s, auto_start: !s.auto_start }))}
                       ariaLabel="Launch VoiceFlow at login"
                     />
                   </SettingRow>
@@ -685,31 +703,39 @@ export default function SettingsPage({
                       onDecrement={() =>
                         setSettings((s) => {
                           // Smart steps: 5s increments up to 60, 30s up to 300, 60s above
-                          const step = s.max_recording_seconds <= 60 ? 5 : s.max_recording_seconds <= 300 ? 30 : 60;
+                          const step =
+                            s.max_recording_seconds <= 60
+                              ? 5
+                              : s.max_recording_seconds <= 300
+                                ? 30
+                                : 60;
                           return {
                             ...s,
                             max_recording_seconds: Math.max(
                               MIN_RECORDING_SECONDS,
-                              s.max_recording_seconds - step
+                              s.max_recording_seconds - step,
                             ),
                           };
                         })
                       }
                       onIncrement={() =>
                         setSettings((s) => {
-                          const step = s.max_recording_seconds < 60 ? 5 : s.max_recording_seconds < 300 ? 30 : 60;
+                          const step =
+                            s.max_recording_seconds < 60
+                              ? 5
+                              : s.max_recording_seconds < 300
+                                ? 30
+                                : 60;
                           return {
                             ...s,
                             max_recording_seconds: Math.min(
                               MAX_RECORDING_SECONDS,
-                              s.max_recording_seconds + step
+                              s.max_recording_seconds + step,
                             ),
                           };
                         })
                       }
-                      onChange={(v) =>
-                        setSettings((s) => ({ ...s, max_recording_seconds: v }))
-                      }
+                      onChange={(v) => setSettings((s) => ({ ...s, max_recording_seconds: v }))}
                     />
                   </SettingRow>
 
@@ -729,9 +755,7 @@ export default function SettingsPage({
                         { value: "hold", label: "Hold" },
                         { value: "toggle", label: "Toggle" },
                       ]}
-                      onChange={(v) =>
-                        setSettings((s) => ({ ...s, recording_mode: v }))
-                      }
+                      onChange={(v) => setSettings((s) => ({ ...s, recording_mode: v }))}
                     />
                   </SettingRow>
                 </GlassCard>
@@ -783,9 +807,7 @@ export default function SettingsPage({
                   <RowDivider />
 
                   <div>
-                    <h3 className="text-body-md font-medium text-on-surface">
-                      Language
-                    </h3>
+                    <h3 className="text-body-md font-medium text-on-surface">Language</h3>
                     <p className="text-caption text-on-surface-variant mt-0.5 mb-3">
                       Default transcription language.
                     </p>
@@ -818,11 +840,7 @@ export default function SettingsPage({
                       <div
                         key={model.value}
                         className="glass-regular rounded-xl p-3 space-y-2"
-                        style={
-                          isActive
-                            ? { background: "var(--accent-soft)" }
-                            : undefined
-                        }
+                        style={isActive ? { background: "var(--accent-soft)" } : undefined}
                       >
                         <div className="flex items-center justify-between gap-3">
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -900,9 +918,10 @@ export default function SettingsPage({
                                 disabled={isDownloading || isRequesting(model.value)}
                                 className="text-[12px] font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition no-drag disabled:opacity-40"
                                 style={{
-                                  color: isDownloading || isRequesting(model.value)
-                                    ? "var(--text-secondary)"
-                                    : "#ffffff",
+                                  color:
+                                    isDownloading || isRequesting(model.value)
+                                      ? "var(--text-secondary)"
+                                      : "#ffffff",
                                   background:
                                     isDownloading || isRequesting(model.value)
                                       ? "var(--bg-elevated)"
@@ -934,10 +953,7 @@ export default function SettingsPage({
                               <div
                                 className="h-full rounded-full transition-all duration-500"
                                 style={{
-                                  width:
-                                    rowDownload.total > 0
-                                      ? `${rowDownload.progress}%`
-                                      : "40%",
+                                  width: rowDownload.total > 0 ? `${rowDownload.progress}%` : "40%",
                                   background: "var(--accent)",
                                   boxShadow: "0 0 8px var(--accent-glow)",
                                   opacity: rowDownload.total === 0 ? 0.6 : 1,
@@ -1033,29 +1049,21 @@ export default function SettingsPage({
                       className="mx-auto mb-2 opacity-70 group-hover:opacity-100 transition"
                       style={{ color: "var(--accent)" }}
                     />
-                    <p
-                      className="text-body-md mb-3"
-                      style={{ color: "var(--text-secondary)" }}
-                    >
-                      {isRecording
-                        ? "Cannot change while recording"
-                        : "Click to record new hotkey"}
+                    <p className="text-body-md mb-3" style={{ color: "var(--text-secondary)" }}>
+                      {isRecording ? "Cannot change while recording" : "Click to record new hotkey"}
                     </p>
                     <div className="flex gap-2 items-center justify-center flex-wrap">
                       {splitHotkey(settings.hotkey).map((key, i) => (
                         <Kbd key={i}>{key}</Kbd>
                       ))}
                       {splitHotkey(settings.hotkey).length === 0 && (
-                        <span className="text-caption text-text-faint">
-                          No hotkey set
-                        </span>
+                        <span className="text-caption text-text-faint">No hotkey set</span>
                       )}
                     </div>
                   </button>
                 )}
                 <p className="text-caption text-text-faint">
-                  Tip: use a modifier (Ctrl, Alt, Shift) plus a function key for global
-                  reliability.
+                  Tip: use a modifier (Ctrl, Alt, Shift) plus a function key for global reliability.
                 </p>
               </GlassCard>
             )}
@@ -1063,10 +1071,7 @@ export default function SettingsPage({
             {activeSection === "theme" && (
               <GlassCard prominent>
                 <CardHeading>Appearance</CardHeading>
-                <SettingRow
-                  title="Theme"
-                  description="Match your system or pick a fixed look."
-                >
+                <SettingRow title="Theme" description="Match your system or pick a fixed look.">
                   <SegmentedControl
                     value={settings.theme}
                     options={THEMES}
@@ -1079,6 +1084,92 @@ export default function SettingsPage({
               </GlassCard>
             )}
 
+            {activeSection === "overlay" && (
+              <GlassCard prominent>
+                <CardHeading>Recording Pill</CardHeading>
+                <p className="text-caption -mt-2 mb-1" style={{ color: "var(--text-faint)" }}>
+                  Choose what the on-screen pill shows while recording. Takes effect on your next
+                  recording.
+                </p>
+
+                <SettingRow
+                  title="Recording indicator"
+                  description="Pulsing red dot while capturing audio."
+                >
+                  <AppleSwitch
+                    checked={settings.overlay_show_rec_dot}
+                    onChange={() =>
+                      setSettings((s) => ({ ...s, overlay_show_rec_dot: !s.overlay_show_rec_dot }))
+                    }
+                    ariaLabel="Recording indicator"
+                  />
+                </SettingRow>
+
+                <RowDivider />
+
+                <SettingRow title="Timer" description="Elapsed recording time (MM:SS).">
+                  <AppleSwitch
+                    checked={settings.overlay_show_timer}
+                    onChange={() =>
+                      setSettings((s) => ({ ...s, overlay_show_timer: !s.overlay_show_timer }))
+                    }
+                    ariaLabel="Recording timer"
+                  />
+                </SettingRow>
+
+                <RowDivider />
+
+                <SettingRow title="Waveform" description="Live bars showing incoming audio level.">
+                  <AppleSwitch
+                    checked={settings.overlay_show_waveform}
+                    onChange={() =>
+                      setSettings((s) => ({
+                        ...s,
+                        overlay_show_waveform: !s.overlay_show_waveform,
+                      }))
+                    }
+                    ariaLabel="Audio waveform"
+                  />
+                </SettingRow>
+
+                <RowDivider />
+
+                <SettingRow
+                  title="Microphone icon"
+                  description="Small mic glyph at the end of the pill."
+                >
+                  <AppleSwitch
+                    checked={settings.overlay_show_mic}
+                    onChange={() =>
+                      setSettings((s) => ({ ...s, overlay_show_mic: !s.overlay_show_mic }))
+                    }
+                    ariaLabel="Microphone icon"
+                  />
+                </SettingRow>
+
+                <RowDivider />
+
+                <SettingRow title="App icon" description="VoiceFlow icon at the front of the pill.">
+                  <AppleSwitch
+                    checked={settings.overlay_show_app_icon}
+                    onChange={() =>
+                      setSettings((s) => ({
+                        ...s,
+                        overlay_show_app_icon: !s.overlay_show_app_icon,
+                      }))
+                    }
+                    ariaLabel="App icon"
+                  />
+                </SettingRow>
+
+                <p className="text-caption mt-3" style={{ color: "var(--text-faint)" }}>
+                  Tip: turn everything on except the icon for the full pill, or keep just the
+                  waveform for a minimal look. The indicator is always kept if everything else is
+                  off.
+                </p>
+              </GlassCard>
+            )}
+
             {activeSection === "dictionary" && <DictionaryPanel />}
 
             {activeSection === "history" && <HistoryPanel />}
@@ -1087,29 +1178,23 @@ export default function SettingsPage({
               <>
                 <GlassCard prominent>
                   <div className="flex items-center gap-4">
-                    <div
-                      className="w-16 h-16 squircle flex items-center justify-center shadow-lg"
-                      style={{
-                        background:
-                          "linear-gradient(135deg, var(--accent) 0%, var(--primary-container) 100%)",
-                      }}
-                    >
-                      <Volume2 size={28} color="#ffffff" strokeWidth={2.5} />
-                    </div>
+                    <img
+                      src="icon-128.png"
+                      alt="VoiceFlow"
+                      draggable={false}
+                      className="w-16 h-16 squircle shadow-lg"
+                    />
                     <div>
-                      <h2 className="text-headline-sm font-bold text-on-surface">
-                        VoiceFlow
-                      </h2>
-                      <p className="text-caption text-text-faint">
-                        v1.0.0 · Local voice dictation
-                      </p>
+                      <h2 className="text-headline-sm font-bold text-on-surface">VoiceFlow</h2>
+                      <p className="text-caption text-text-faint">v1.0.0 · Local voice dictation</p>
                     </div>
                   </div>
                   <p
                     className="text-body-md leading-relaxed"
                     style={{ color: "var(--text-secondary)" }}
                   >
-                    VoiceFlow transcribes your voice locally using Whisper. No audio leaves your machine.
+                    VoiceFlow transcribes your voice locally using Whisper. No audio leaves your
+                    machine.
                   </p>
                 </GlassCard>
 
@@ -1177,7 +1262,12 @@ export default function SettingsPage({
             onClick={() => setConfirmDownload(null)}
           >
             <div
-              className="glass-prominent rounded-2xl p-6 w-full max-w-sm"
+              className="rounded-2xl p-6 w-full max-w-sm"
+              style={{
+                background: "var(--bg-surface)",
+                border: "1px solid var(--border-subtle)",
+                boxShadow: "0 24px 64px rgba(0, 0, 0, 0.24)",
+              }}
               onClick={(e) => e.stopPropagation()}
             >
               <h3
@@ -1223,7 +1313,7 @@ export default function SettingsPage({
               </div>
             </div>
           </div>,
-          document.body
+          document.body,
         )}
     </div>
   );

@@ -22,8 +22,15 @@ function App() {
 
   const [windowLabel, setWindowLabel] = useState("");
   const [showSplash, setShowSplash] = useState(false);
-  const { transcript, downloadProgress, downloadDone, downloadError, isRecording, recordingError, clearTranscript } =
-    useRecording();
+  const {
+    transcript,
+    downloadProgress,
+    downloadDone,
+    downloadError,
+    isRecording,
+    recordingError,
+    clearTranscript,
+  } = useRecording();
 
   useEffect(() => {
     const setup = async () => {
@@ -73,8 +80,7 @@ function App() {
   }
 
   return (
-    <div className="w-full h-screen overflow-hidden relative bg-mesh-animated">
-      <div className="bg-mesh-layer bg-mesh-light dark:bg-mesh-dark" />
+    <div className="w-full h-screen overflow-hidden relative bg-app-canvas">
       <SettingsPage
         isRecording={isRecording}
         downloadProgress={downloadProgress}

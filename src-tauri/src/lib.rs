@@ -24,9 +24,126 @@ static SETTINGS_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 // triggered by repeated create/destroy cycles.
 static OVERLAY_LABEL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// Compact overlay dimensions (logical pixels).
-const OVERLAY_W: f64 = 180.0;
+/// Compact overlay dimensions (logical pixels). The width leaves headroom
+/// around the 44px pill so larger layouts (e.g. with the app icon enabled)
+/// never clip at the window edge.
+const OVERLAY_W: f64 = 200.0;
 const OVERLAY_H: f64 = 44.0;
+/// Off-screen parking spot for the idle overlay (logical pixels).
+const OVERLAY_PARK_X: f64 = -10000.0;
+const OVERLAY_PARK_Y: f64 = -10000.0;
+
+/// User-dragged overlay position (logical pixels). Restored on each recording
+/// instead of the default bottom-centre spot. Persisted across launches.
+static CUSTOM_OVERLAY_POS: std::sync::Mutex<Option<(f64, f64)>> =
+    std::sync::Mutex::new(None);
+/// Timestamp of our last programmatic overlay move — used to tell our own
+/// `set_position` calls apart from user drags in the `Moved` event handler.
+static LAST_PROGRAMMATIC_MOVE: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
+/// Last time the custom position was flushed to disk (throttles writes mid-drag).
+static LAST_POS_SAVE: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
+
+fn overlay_pos_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("overlay_pos.json"))
+}
+
+fn load_custom_overlay_pos(app: &tauri::AppHandle) {
+    let Some(path) = overlay_pos_path(app) else {
+        return;
+    };
+    let Ok(contents) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    if let Ok([x, y]) = serde_json::from_str::<[f64; 2]>(&contents) {
+        if let Ok(mut guard) = CUSTOM_OVERLAY_POS.lock() {
+            *guard = Some((x, y));
+        }
+    }
+}
+
+/// Move the overlay without treating the resulting `Moved` event as a user drag.
+fn set_overlay_position(overlay: &tauri::WebviewWindow, x: f64, y: f64) {
+    if let Ok(mut guard) = LAST_PROGRAMMATIC_MOVE.lock() {
+        *guard = Some(std::time::Instant::now());
+    }
+    if let Err(e) = overlay.set_position(tauri::LogicalPosition::new(x, y)) {
+        tracing::warn!("overlay: failed to set position: {}", e);
+    }
+}
+
+/// Check whether a logical-pixel point is visible on any connected monitor.
+fn is_logical_point_visible(app: &tauri::AppHandle, x: f64, y: f64) -> bool {
+    let Ok(monitors) = app.available_monitors() else {
+        return false;
+    };
+    monitors.iter().any(|m| {
+        let sf = m.scale_factor();
+        if sf <= 0.0 {
+            return false;
+        }
+        let pos = m.position();
+        let size = m.size();
+        let lx = f64::from(pos.x) / sf;
+        let ly = f64::from(pos.y) / sf;
+        let lw = f64::from(size.width) / sf;
+        let lh = f64::from(size.height) / sf;
+        x >= lx && x <= lx + lw && y >= ly && y <= ly + lh
+    })
+}
+
+/// Record a user drag of the overlay (called from the `Moved` window event).
+/// Our own programmatic moves and the off-screen parking spot are ignored.
+fn handle_overlay_moved(
+    app: &tauri::AppHandle,
+    window: &tauri::Window,
+    pos: &tauri::PhysicalPosition<i32>,
+) {
+    if let Ok(guard) = LAST_PROGRAMMATIC_MOVE.lock() {
+        if let Some(t) = *guard {
+            if t.elapsed() < std::time::Duration::from_secs(1) {
+                return;
+            }
+        }
+    }
+    let sf = window.scale_factor().unwrap_or(1.0);
+    if sf <= 0.0 {
+        return;
+    }
+    let x = f64::from(pos.x) / sf;
+    let y = f64::from(pos.y) / sf;
+    if (x - OVERLAY_PARK_X).abs() < 1.0 && (y - OVERLAY_PARK_Y).abs() < 1.0 {
+        return;
+    }
+    if let Ok(mut guard) = CUSTOM_OVERLAY_POS.lock() {
+        *guard = Some((x, y));
+    }
+    // Throttle disk writes while dragging.
+    let should_save = match LAST_POS_SAVE.lock() {
+        Ok(mut guard) => {
+            let save = guard.map_or(true, |t| {
+                t.elapsed() > std::time::Duration::from_secs(1)
+            });
+            if save {
+                *guard = Some(std::time::Instant::now());
+            }
+            save
+        }
+        Err(_) => false,
+    };
+    if should_save {
+        if let Some(path) = overlay_pos_path(app) {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&path, serde_json::json!([x, y]).to_string());
+        }
+    }
+}
 
 struct RecordingGuard;
 
@@ -59,6 +176,8 @@ const MIN_RECORDING_SECONDS: u32 = 5;
 const MAX_RECORDING_SECONDS: u32 = 1800;
 /// How long to keep the overlay visible after transcription completes (ms).
 const OVERLAY_HIDE_DELAY_MS: u64 = 1200;
+/// How long to keep the overlay visible when showing a recording error (ms).
+const OVERLAY_ERROR_DELAY_MS: u64 = 1800;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -71,6 +190,10 @@ impl Default for RecordingMode {
     fn default() -> Self {
         RecordingMode::Hold
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
@@ -87,6 +210,17 @@ pub struct AppSettings {
     auto_start: bool,
     theme: String,
     recording_mode: RecordingMode,
+    /// Recording-pill elements (timer + waveform visible by default).
+    /// `serde(default)` fills missing fields from the *type* default
+    /// (`false`), so the `true` ones need explicit defaults for settings
+    /// files written before these options existed.
+    overlay_show_rec_dot: bool,
+    #[serde(default = "default_true")]
+    overlay_show_timer: bool,
+    #[serde(default = "default_true")]
+    overlay_show_waveform: bool,
+    overlay_show_mic: bool,
+    overlay_show_app_icon: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -108,6 +242,11 @@ impl Default for AppSettings {
             auto_start: false,
             theme: "system".to_string(),
             recording_mode: RecordingMode::Hold,
+            overlay_show_rec_dot: false,
+            overlay_show_timer: true,
+            overlay_show_waveform: true,
+            overlay_show_mic: false,
+            overlay_show_app_icon: false,
         }
     }
 }
@@ -249,11 +388,11 @@ fn set_settings(
         use tauri_plugin_autostart::ManagerExt;
         // Skip the OS call when the entry is already in the desired state:
         // disabling a non-existent entry fails with "file not found" (os error 2).
-        let needs_change = app
-            .autolaunch()
-            .is_enabled()
-            .map(|enabled| enabled != settings.auto_start)
-            .unwrap_or(true);
+        let needs_change = match app.autolaunch().is_enabled() {
+            Ok(enabled) => enabled != settings.auto_start,
+            // If the state can't be read, attempt the change (old behavior).
+            Err(_) => true,
+        };
         if needs_change {
             let res = if settings.auto_start {
                 app.autolaunch().enable()
@@ -408,9 +547,21 @@ fn preload_model(
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────
-/// Re-compute and apply the overlay's bottom-centre position on the
-/// primary monitor (falling back to the monitor the window is currently on).
+/// Show the overlay at the user's dragged position when one is saved and
+/// still on-screen; otherwise fall back to the bottom-centre position on the
+/// primary monitor (or the monitor the window is currently on).
 fn position_overlay(app: &tauri::AppHandle, overlay: &tauri::WebviewWindow) {
+    if let Ok(guard) = CUSTOM_OVERLAY_POS.lock() {
+        if let Some((x, y)) = *guard {
+            drop(guard);
+            if is_logical_point_visible(app, x, y) {
+                tracing::debug!(x, y, "overlay: restoring user position");
+                set_overlay_position(overlay, x, y);
+                return;
+            }
+            tracing::info!(x, y, "overlay: saved position is off-screen, using default");
+        }
+    }
     // Try the window's own monitor methods first, then fall back to the
     // app-level primary monitor lookup which doesn't depend on window position.
     let monitor = overlay
@@ -422,10 +573,7 @@ fn position_overlay(app: &tauri::AppHandle, overlay: &tauri::WebviewWindow) {
     let Some(monitor) = monitor else {
         // Last resort: hardcode a sensible position on the primary display.
         tracing::warn!("overlay: no monitor found, falling back to (500, 500)");
-        let pos = tauri::LogicalPosition::new(500.0, 500.0);
-        if let Err(e) = overlay.set_position(pos) {
-            tracing::error!("overlay: failed to set fallback position: {}", e);
-        }
+        set_overlay_position(overlay, 500.0, 500.0);
         return;
     };
     let sf = monitor.scale_factor();
@@ -434,11 +582,8 @@ fn position_overlay(app: &tauri::AppHandle, overlay: &tauri::WebviewWindow) {
     let lh = phys.height as f64 / sf;
     let x = ((lw - OVERLAY_W) / 2.0).max(0.0);
     let y = (lh - OVERLAY_H - 48.0).max(0.0);
-    let pos = tauri::LogicalPosition::new(x, y);
     tracing::info!(x, y, lw, lh, sf, "overlay: positioning at ({}, {})", x, y);
-    if let Err(e) = overlay.set_position(pos) {
-        tracing::error!("overlay: failed to set position: {}", e);
-    }
+    set_overlay_position(overlay, x, y);
 }
 
 /// Create the persistent overlay window (or return the existing one).
@@ -477,7 +622,7 @@ fn get_or_create_overlay(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow,
 
     tracing::info!("overlay: window created, parking off-screen then showing");
     // Park off-screen before showing so the user never sees a creation flash.
-    let _ = win.set_position(tauri::LogicalPosition::new(-10000.0, -10000.0));
+    set_overlay_position(&win, OVERLAY_PARK_X, OVERLAY_PARK_Y);
     if let Err(e) = win.show() {
         tracing::error!("overlay: failed to show after creation: {}", e);
     }
@@ -494,9 +639,7 @@ fn get_or_create_overlay(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow,
 /// WebView2 compositor bug triggered by hide/show cycles.
 fn move_overlay_offscreen(overlay: &tauri::WebviewWindow) {
     tracing::debug!("overlay: moving off-screen");
-    if let Err(e) = overlay.set_position(tauri::LogicalPosition::new(-10000.0, -10000.0)) {
-        tracing::warn!("overlay: failed to move off-screen: {}", e);
-    }
+    set_overlay_position(overlay, OVERLAY_PARK_X, OVERLAY_PARK_Y);
 }
 
 /// Force the overlay to be topmost on Windows using the raw SetWindowPos API.
@@ -628,7 +771,7 @@ fn do_recording(app: tauri::AppHandle) {
 
         // Ensure overlay is off-screen while we prime the React state.
         // This prevents a flash of stale content from the previous recording.
-        let _ = overlay.set_position(tauri::LogicalPosition::new(-10000.0, -10000.0));
+        set_overlay_position(&overlay, OVERLAY_PARK_X, OVERLAY_PARK_Y);
 
         // ── Resolve settings up front (needed for recording cap and event payload) ──
         let state = app_clone.state::<std::sync::Mutex<AppSettings>>();
@@ -643,16 +786,28 @@ fn do_recording(app: tauri::AppHandle) {
             RecordingMode::Hold => "hold",
             RecordingMode::Toggle => "toggle",
         };
-        app_clone.emit("recording-started", serde_json::json!({"recording_mode": mode_str})).ok();
-        let _ = overlay.emit("recording-started", serde_json::json!({"recording_mode": mode_str}));
+        // Include recording_mode (so the overlay needs no extra IPC call) and
+        // the pill layout (so the overlay renders the user's customization).
+        let started_payload = serde_json::json!({
+            "recording_mode": mode_str,
+            "pill": {
+                "dot": settings.overlay_show_rec_dot,
+                "timer": settings.overlay_show_timer,
+                "waveform": settings.overlay_show_waveform,
+                "mic": settings.overlay_show_mic,
+                "app_icon": settings.overlay_show_app_icon,
+            },
+        });
+        app_clone.emit("recording-started", started_payload.clone()).ok();
+        let _ = overlay.emit("recording-started", started_payload.clone());
 
         // Give WebView2 + React time to process the state change.
         tracing::info!("do_recording: waiting 200ms for overlay React to mount");
         std::thread::sleep(std::time::Duration::from_millis(200));
 
         // Re-emit in case the first emission was before React registered its listener.
-        app_clone.emit("recording-started", serde_json::json!({"recording_mode": mode_str})).ok();
-        let _ = overlay.emit("recording-started", serde_json::json!({"recording_mode": mode_str}));
+        app_clone.emit("recording-started", started_payload.clone()).ok();
+        let _ = overlay.emit("recording-started", started_payload.clone());
 
         // Now that React is in the correct state, move the overlay on-screen.
         tracing::info!("do_recording: positioning overlay on-screen");
@@ -684,6 +839,8 @@ fn do_recording(app: tauri::AppHandle) {
                 }
                 Err(e) => {
                     app_clone.emit("recording-error", e).ok();
+                    // Linger so the overlay's error state is perceptible.
+                    std::thread::sleep(std::time::Duration::from_millis(OVERLAY_ERROR_DELAY_MS));
                     move_overlay_offscreen(&overlay);
                     return;
                 }
@@ -704,6 +861,8 @@ fn do_recording(app: tauri::AppHandle) {
                         ),
                     )
                     .ok();
+                // Linger so the overlay's error state is perceptible.
+                std::thread::sleep(std::time::Duration::from_millis(OVERLAY_ERROR_DELAY_MS));
                 move_overlay_offscreen(&overlay);
                 return;
             }
@@ -724,6 +883,8 @@ fn do_recording(app: tauri::AppHandle) {
                     }
                     Err(e) => {
                         app_clone.emit("recording-error", format!("Failed to load model: {}", e)).ok();
+                        // Linger so the overlay's error state is perceptible.
+                        std::thread::sleep(std::time::Duration::from_millis(OVERLAY_ERROR_DELAY_MS));
                         move_overlay_offscreen(&overlay);
                         return;
                     }
@@ -738,6 +899,8 @@ fn do_recording(app: tauri::AppHandle) {
             Ok(result) => result,
             Err(e) => {
                 app_clone.emit("recording-error", e).ok();
+                // Linger so the overlay's error state is perceptible.
+                std::thread::sleep(std::time::Duration::from_millis(OVERLAY_ERROR_DELAY_MS));
                 move_overlay_offscreen(&overlay);
                 return;
             }
@@ -1033,6 +1196,14 @@ pub fn run() {
             get_microphones,
         ])
         .on_window_event(|window, event| {
+            // Persist user drags of the recording overlay so its position
+            // survives across recordings and restarts.
+            if let tauri::WindowEvent::Moved(pos) = event {
+                if window.label() == "voiceflow-overlay" {
+                    handle_overlay_moved(window.app_handle(), window, pos);
+                }
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // Never hide the overlay — it's moved off-screen instead.
                 if window.label() == "voiceflow-overlay" {
@@ -1048,6 +1219,7 @@ pub fn run() {
         .setup(|app| {
             let app_handle = app.handle().clone();
             let loaded_settings = load_settings(&app_handle);
+            load_custom_overlay_pos(&app_handle);
             let loaded_hotkey = loaded_settings.hotkey.clone();
             let state = app.state::<std::sync::Mutex<AppSettings>>();
             *state.lock().unwrap_or_else(|p| p.into_inner()) = loaded_settings.clone();
@@ -1056,11 +1228,11 @@ pub fn run() {
                 use tauri_plugin_autostart::ManagerExt;
                 // Skip the OS call when the entry is already in the desired state:
                 // disabling a non-existent entry fails with "file not found" (os error 2).
-                let needs_change = app
-                    .autolaunch()
-                    .is_enabled()
-                    .map(|enabled| enabled != loaded_settings.auto_start)
-                    .unwrap_or(true);
+                let needs_change = match app.autolaunch().is_enabled() {
+                    Ok(enabled) => enabled != loaded_settings.auto_start,
+                    // If the state can't be read, attempt the change (old behavior).
+                    Err(_) => true,
+                };
                 if needs_change {
                     let res = if loaded_settings.auto_start {
                         app.autolaunch().enable()

@@ -77,9 +77,7 @@ export function CardHeading({ children }: { children: ReactNode }) {
 
 export function SectionLabel({ children }: { children: ReactNode }) {
   return (
-    <h2 className="text-label-bold text-on-surface-variant uppercase tracking-wider">
-      {children}
-    </h2>
+    <h2 className="text-label-bold text-on-surface-variant uppercase tracking-wider">{children}</h2>
   );
 }
 
@@ -257,9 +255,7 @@ export function SettingRow({
       <div className="min-w-0 flex-1">
         <h3 className="text-body-md font-medium text-on-surface">{title}</h3>
         {description && (
-          <p className="text-caption text-on-surface-variant mt-0.5">
-            {description}
-          </p>
+          <p className="text-caption text-on-surface-variant mt-0.5">{description}</p>
         )}
       </div>
       <div className="shrink-0">{children}</div>
@@ -268,7 +264,10 @@ export function SettingRow({
 }
 
 export function RowDivider() {
-  return <hr className="border-subtle" />;
+  // A div with an explicit background (not an <hr> with border-color):
+  // UA/preflight border-color fallbacks render unpredictably bright in dark
+  // mode, while this always resolves to the subtle theme token.
+  return <div aria-hidden className="h-px w-full" style={{ background: "var(--border-subtle)" }} />;
 }
 
 /* ── Status pill (Downloaded / Not downloaded / Active) ──────────── */
@@ -286,10 +285,7 @@ export function StatusPill({
     danger: { background: "var(--danger-soft)", color: "var(--danger)" },
   };
   return (
-    <span
-      className="px-2 py-0.5 rounded-full text-label-bold"
-      style={styles[tone]}
-    >
+    <span className="px-2 py-0.5 rounded-full text-label-bold" style={styles[tone]}>
       {children}
     </span>
   );
