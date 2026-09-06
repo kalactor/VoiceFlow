@@ -206,9 +206,20 @@ pub fn record_audio(
 
     // ── Control loop ──────────────────────────────────────────────────
     // Use recv_timeout instead of sleep-polling to reduce wasted CPU wakeups.
+    // Also drives the tray title timer (`● MM:SS`) so the bar/taskbar mirrors
+    // the recording state; cleared when the loop exits.
     let cap = Duration::from_secs(u64::from(max_recording_seconds));
     let start = Instant::now();
+    let mut last_shown_secs = u64::MAX;
     while start.elapsed() < cap {
+        let elapsed_secs = start.elapsed().as_secs();
+        if elapsed_secs != last_shown_secs {
+            last_shown_secs = elapsed_secs;
+            crate::tray::set_title(
+                app,
+                Some(&format!("● {:02}:{:02}", elapsed_secs / 60, elapsed_secs % 60)),
+            );
+        }
         let remaining = cap.saturating_sub(start.elapsed());
         let timeout = remaining.min(Duration::from_millis(200));
         match rx.recv_timeout(timeout) {
@@ -217,6 +228,7 @@ pub fn record_audio(
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+    crate::tray::set_title(app, None);
 
     // Stopping the stream guarantees no more pushes; signal drainer to exit.
     STOP_RECORDING.store(true, Ordering::SeqCst);

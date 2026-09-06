@@ -820,6 +820,7 @@ fn do_recording(app: tauri::AppHandle) {
         }
         force_overlay_topmost(&overlay);
         tracing::info!("do_recording: overlay shown");
+        tray::set_state(&app_clone, tray::TrayState::Recording, "");
 
         // ── Record ──
         let mic_id = if settings.microphone_id.is_empty() {
@@ -835,35 +836,37 @@ fn do_recording(app: tauri::AppHandle) {
                     // Park off-screen after a brief moment so it doesn't flash.
                     std::thread::sleep(std::time::Duration::from_millis(200));
                     move_overlay_offscreen(&overlay);
+                    tray::set_state(&app_clone, tray::TrayState::Idle, "");
                     return;
                 }
                 Err(e) => {
+                    tray::set_state(&app_clone, tray::TrayState::Error, &e);
                     app_clone.emit("recording-error", e).ok();
                     // Linger so the overlay's error state is perceptible.
                     std::thread::sleep(std::time::Duration::from_millis(OVERLAY_ERROR_DELAY_MS));
                     move_overlay_offscreen(&overlay);
+                    tray::set_state(&app_clone, tray::TrayState::Idle, "");
                     return;
                 }
             };
 
         app_clone.emit("recording-finished", ()).ok();
         let _ = overlay.emit("recording-finished", ());
+        tray::set_state(&app_clone, tray::TrayState::Transcribing, "");
 
         let model_path = match models::find_model(&app_clone, &settings.model_size) {
             Some(p) => p,
             None => {
-                app_clone
-                    .emit(
-                        "recording-error",
-                        format!(
-                            "Model '{}' not found. Please download it from Settings.",
-                            settings.model_size
-                        ),
-                    )
-                    .ok();
+                let msg = format!(
+                    "Model '{}' not found. Please download it from Settings.",
+                    settings.model_size
+                );
+                tray::set_state(&app_clone, tray::TrayState::Error, &msg);
+                app_clone.emit("recording-error", msg).ok();
                 // Linger so the overlay's error state is perceptible.
                 std::thread::sleep(std::time::Duration::from_millis(OVERLAY_ERROR_DELAY_MS));
                 move_overlay_offscreen(&overlay);
+                tray::set_state(&app_clone, tray::TrayState::Idle, "");
                 return;
             }
         };
@@ -882,10 +885,13 @@ fn do_recording(app: tauri::AppHandle) {
                         *cache = Some(ModelCache { model_path: model_path.clone(), ctx });
                     }
                     Err(e) => {
-                        app_clone.emit("recording-error", format!("Failed to load model: {}", e)).ok();
+                        let msg = format!("Failed to load model: {e}");
+                        tray::set_state(&app_clone, tray::TrayState::Error, &msg);
+                        app_clone.emit("recording-error", msg).ok();
                         // Linger so the overlay's error state is perceptible.
                         std::thread::sleep(std::time::Duration::from_millis(OVERLAY_ERROR_DELAY_MS));
                         move_overlay_offscreen(&overlay);
+                        tray::set_state(&app_clone, tray::TrayState::Idle, "");
                         return;
                     }
                 }
@@ -898,10 +904,12 @@ fn do_recording(app: tauri::AppHandle) {
         let transcription = match transcription_result {
             Ok(result) => result,
             Err(e) => {
+                tray::set_state(&app_clone, tray::TrayState::Error, &e);
                 app_clone.emit("recording-error", e).ok();
                 // Linger so the overlay's error state is perceptible.
                 std::thread::sleep(std::time::Duration::from_millis(OVERLAY_ERROR_DELAY_MS));
                 move_overlay_offscreen(&overlay);
+                tray::set_state(&app_clone, tray::TrayState::Idle, "");
                 return;
             }
         };
@@ -917,6 +925,16 @@ fn do_recording(app: tauri::AppHandle) {
             .split_whitespace()
             .filter(|w| !w.is_empty())
             .count() as u32;
+        tray::set_state(
+            &app_clone,
+            tray::TrayState::Done,
+            &format!(
+                "{} {} in {:.1}s",
+                word_count,
+                if word_count == 1 { "word" } else { "words" },
+                transcription.duration_seconds,
+            ),
+        );
         app_clone
             .emit(
                 "transcription-done",
@@ -939,6 +957,7 @@ fn do_recording(app: tauri::AppHandle) {
         // Keep overlay visible briefly so the transcribing UI + stats are perceptible
         std::thread::sleep(std::time::Duration::from_millis(OVERLAY_HIDE_DELAY_MS));
         move_overlay_offscreen(&overlay);
+        tray::set_state(&app_clone, tray::TrayState::Idle, "");
     });
 }
 
