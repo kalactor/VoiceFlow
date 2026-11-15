@@ -630,6 +630,22 @@ fn overlay_ready() {
     OVERLAY_READY.store(true, Ordering::SeqCst);
 }
 
+/// Background color for the overlay `WebView`.
+///
+/// On Linux the surface must be opaque: `WebKitGTK` on Wayland only commits
+/// the damaged content on repaints, so a transparent window loses the pill
+/// fill after the first frame. The compositor rounds the window itself
+/// (Hyprland: `rounding = 22`), so the capsule shape does not depend on
+/// per-pixel alpha there. Elsewhere alpha still gives us the rounded pill.
+fn overlay_background() -> tauri::window::Color {
+    if cfg!(target_os = "linux") {
+        // Same as the `.ov-pill` background (#17171b).
+        tauri::window::Color(23, 23, 27, 255)
+    } else {
+        tauri::window::Color(0, 0, 0, 0)
+    }
+}
+
 /// Create the persistent overlay window (or return the existing one).
 fn get_or_create_overlay(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
     if let Ok(guard) = OVERLAY_LABEL.lock() {
@@ -651,7 +667,8 @@ fn get_or_create_overlay(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow,
     )
     .title("VoiceFlow Overlay")
     .inner_size(OVERLAY_W, OVERLAY_H)
-    .transparent(true)
+    // Linux must not use an RGBA surface at all — see overlay_background().
+    .transparent(!cfg!(target_os = "linux"))
     .decorations(false)
     .always_on_top(true)
     .skip_taskbar(true)
@@ -659,9 +676,18 @@ fn get_or_create_overlay(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow,
     .focused(false)
     .focusable(false)
     .visible(false)
-    // Fully transparent background (RGBA with alpha=0) so the WebView2
-    // controller doesn't paint an opaque rectangle behind the content.
-    .background_color(tauri::window::Color(0, 0, 0, 0))
+    // Windows/macOS keep a fully transparent background so the pill's
+    // rounded corners are real per-pixel alpha.
+    //
+    // Linux is different: WebKitGTK (2.54 + NVIDIA here, but also reported
+    // with other GPUs) loses the window background on partial repaints —
+    // the first frame is correct, then every commit contains only the
+    // changed content and the surface goes transparent, leaving the pill
+    // fill behind the timer/waveform empty. Painting an opaque window
+    // background fixes it: the surface is always filled, and Hyprland's
+    // `voiceflow-overlay` rule clips the 200x44 window to the capsule
+    // radius (rounding = 22). Keep the color equal to the pill fill.
+    .background_color(overlay_background())
     .build()
     .map_err(|e| format!("Failed to create overlay: {e}"))?;
 

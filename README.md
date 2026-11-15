@@ -291,6 +291,10 @@ for _, effect in ipairs({
     { no_focus   = true },  -- keeps focus on your app so paste lands there
     { no_blur    = true },
     { border_size = 0 },    -- replaces the old `noborder`
+    { no_shadow  = true },
+    { no_anim    = true },
+    { opacity    = "1.0 override 1.0 override" },
+    { rounding   = 22 },    -- half the pill height: clip the window to a capsule
 }) do
     local rule = { match = { title = "^(VoiceFlow Overlay)$" } }
     for k, v in pairs(effect) do rule[k] = v end
@@ -308,16 +312,19 @@ hl.window_rule({ match = { title = "^(VoiceFlow Overlay)$" }, no_blur = true })
 hl.window_rule({ match = { title = "^(VoiceFlow Overlay)$" }, border_size = 0 })
 hl.window_rule({ match = { title = "^(VoiceFlow Overlay)$" }, no_shadow = true })
 hl.window_rule({ match = { title = "^(VoiceFlow Overlay)$" }, no_anim = true })
-hl.window_rule({ match = { title = "^(VoiceFlow Overlay)$" }, opacity = "1.0 1.0" })
+hl.window_rule({ match = { title = "^(VoiceFlow Overlay)$" }, opacity = "1.0 override 1.0 override" })
 -- 22 = half the overlay height: clips the square window surface into a pill.
 hl.window_rule({ match = { title = "^(VoiceFlow Overlay)$" }, rounding = 22 })
 ```
 
-`opacity = "1.0 1.0"` matters because the overlay never takes focus: the
-global `inactive_opacity` would otherwise permanently dim it. `rounding`
-clips the 200×44 window into the capsule shape; the overlay paints an
-opaque pill that fills the whole window, so this keeps the corners clean
-even on stacks where WebKitGTK's per-pixel alpha is unreliable.
+`opacity = "1.0 override 1.0 override"` matters because the overlay never
+takes focus: the global `inactive_opacity` would otherwise permanently dim
+it. The `override` keywords are required — without them the global
+decoration opacity still applies on top of the rule. `rounding` clips the
+200×44 window into the capsule shape; on Linux the overlay paints an
+opaque surface that fills the whole window (WebKitGTK can drop the window
+background on partial repaints if the surface uses alpha), so compositor
+rounding is what keeps the corners clean.
 
 #### hyprlang config (Hyprland ≤ 0.54)
 
@@ -331,10 +338,10 @@ windowrule = no_focus on, title:^(VoiceFlow Overlay)$
 windowrule = no_blur on,  title:^(VoiceFlow Overlay)$
 windowrule = border_size 0, title:^(VoiceFlow Overlay)$
 windowrule = rounding 22, title:^(VoiceFlow Overlay)$
-windowrule = opacity 1.0 1.0, title:^(VoiceFlow Overlay)$
+windowrule = opacity 1.0 override 1.0 override, title:^(VoiceFlow Overlay)$
 
 # Older (≤ 0.52) single-line v2 alias:
-# windowrulev2 = float, pin, nofocus, noborder, noshadow, rounding 22, opacity 1.0 1.0, title:^(VoiceFlow Overlay)$
+# windowrulev2 = float, pin, nofocus, noborder, noshadow, rounding 22, opacity 1.0 override 1.0 override, title:^(VoiceFlow Overlay)$
 ```
 
 After editing, reload with `hyprctl reload`. Verify the overlay's title
