@@ -2,10 +2,28 @@
 
 A fast, lightweight desktop voice dictation utility built with **Tauri v2**, **React**, and **Rust**. Record with a global shortcut, transcribe locally via Whisper, and auto-paste into any application — all without sending audio to the cloud.
 
+**New here?** Jump to [Installation](#installation) and [Development setup](#development-setup).
+
+## Contents
+
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Installation](#installation)
+- [Linux / Wayland](#linux--wayland)
+- [macOS](#macos)
+- [Settings](#settings)
+- [Model downloads](#model-downloads)
+- [Development setup](#development-setup)
+- [Code quality](#code-quality)
+- [Troubleshooting](#troubleshooting)
+- [Architecture notes](#architecture-notes)
+- [License](#license) · [Privacy](#privacy)
+
 ## Features
 
 - **Hold-to-record global shortcut** — configurable hotkey (default: `Ctrl+Shift+F12` on Windows/Linux, `Cmd+Shift+F12` on macOS)
-- **GPU-accelerated transcription** — CUDA support for NVIDIA GPUs (5–20× faster than CPU)
+- **Native Wayland support** — portal-based global shortcuts, `wtype`/`dotool`/`ydotool` paste chain, compositor-aware overlay and tray indicator
+- **GPU-accelerated transcription** — CUDA on NVIDIA GPUs (5–20× faster than CPU) and optional Metal on Apple Silicon
 - **Quantized models** — downloads optimized Q5\_1 GGML models by default (~2× faster CPU inference, ~40% smaller)
 - **Flash attention** — reduced memory bandwidth usage on both CPU and GPU
 - **Multi-threaded inference** — automatically uses all available CPU cores
@@ -102,19 +120,59 @@ voiceflow-tauri/
 
 ## Installation
 
-### From Installer
+### Supported platforms
 
-Download the latest release:
-- **Windows**: `VoiceFlow_x.x.x_x64-setup.exe` (NSIS) or `.msi`
+| Platform | Status | Notes |
+|----------|--------|-------|
+| Windows 10/11 (x64) | Supported | NSIS installer / MSI; WebView2 runtime |
+| macOS 11+ (Intel / Apple Silicon) | Supported | `.app` bundle; Accessibility permission for auto-paste |
+| Linux X11 | Supported | built-in hotkey + paste, no extra helpers |
+| Linux Wayland — Hyprland / Sway / wlroots | Supported | portal hotkey, `wtype` paste, Hyprland window rule |
+| Linux Wayland — KDE Plasma / GNOME | Supported | portal hotkey, `dotool`/`ydotool` paste |
 
-### From Source
+### Quick start (from source)
 
-See [Development Setup](#development-setup) below.
+The only prerequisite is the build toolchain — install it once for your OS
+(see [Install the build toolchain](#1-install-the-build-toolchain)). The
+first build compiles whisper.cpp, so expect a few minutes; later builds are
+incremental.
 
-- **Linux**: no packaged installer yet — run from source
-  (see [Linux / Wayland (Hyprland)](#linux--wayland-hyprland)).
+```bash
+git clone https://github.com/kalactor/VoiceFlow.git
+cd VoiceFlow
+npm install
+npm run tauri dev
+```
 
-## Linux / Wayland (Hyprland)
+Then:
+
+1. On first launch (no model installed yet) the Settings window opens and
+   the `base` model downloads automatically. Afterwards, open Settings from
+   the tray / menu-bar icon — the app starts hidden.
+2. Pick your microphone in Settings; switch the model there if you prefer
+   `tiny` or `small`.
+3. Hold the recording shortcut (`Ctrl+Shift+F12`; `Cmd+Shift+F12` on macOS),
+   speak, and release. The transcript is pasted into the focused app.
+
+On Linux/Wayland, also install the runtime helpers and compositor window
+rules — see [Linux / Wayland](#linux--wayland). On macOS, grant
+Accessibility permission for auto-paste — see [macOS](#macos).
+
+### Packaged builds
+
+There are no published downloads yet — build a package locally with
+`npm run tauri build`:
+
+| OS | Artifact |
+|----|----------|
+| Windows | `src-tauri/target/release/bundle/nsis/VoiceFlow_<version>_x64-setup.exe` and `bundle/msi/*.msi` |
+| macOS | `src-tauri/target/release/bundle/macos/VoiceFlow.app` |
+| Linux | release binary at `src-tauri/target/release/voiceflow-tauri` (no packaged installer yet) |
+
+Build instructions and prerequisites are in
+[Development setup](#development-setup).
+
+## Linux / Wayland
 
 > Status: native Wayland support is implemented (see `WAYLAND.md`).
 > Auto-paste uses the `wtype` → `dotool` → `ydotool` chain (Settings →
@@ -125,46 +183,34 @@ See [Development Setup](#development-setup) below.
 > (Sway/river). Mic capture, Whisper, settings, history, and dictionary
 > work unchanged on Linux.
 
-### Required packages (Arch)
+### Runtime packages (Arch)
+
+These are needed to *use* VoiceFlow. For the compiler/CMake/WebKitGTK build
+dependencies, see
+[Development setup → Linux — Arch](#linux--arch).
 
 ```bash
-# Build tools (cmake is required — whisper.cpp compiles from source;
-# without it the build fails with "is `cmake` not installed?";
-# clang/libclang is required by whisper-rs's bindgen step)
-sudo pacman -S --needed base-devel cmake clang nodejs npm rust
+# Wayland paste backend + portals
+sudo pacman -S --needed wtype xdg-desktop-portal xdg-desktop-portal-hyprland
 
-# Tauri v2 Linux prerequisites (notably webkit2gtk-4.1) —
-# full list at https://docs.tauri.app/start/prerequisites/
-
-# Runtime: clipboard, Wayland paste backend, portals
-sudo pacman -S --needed wl-clipboard wtype \
-  xdg-desktop-portal xdg-desktop-portal-hyprland
-
-# Optional: Noctalia already hosts the tray widget out of the box;
-# install `waybar` only if you want the Waybar tray instead.
-# Optional alternate paste backend (AUR): `dotool`
+# Optional: wl-clipboard (test the clipboard from a terminal)
+# Optional alternate paste backend (AUR): dotool
+# Waybar is optional — Noctalia already hosts the tray widget.
 ```
 
-### Required packages (Ubuntu / Debian)
+### Runtime packages (Ubuntu / Debian)
 
 ```bash
-# Build tools (cmake required — whisper.cpp compiles from source;
-# clang/libclang required by whisper-rs's bindgen step)
-sudo apt install build-essential cmake clang libclang-dev curl file libssl-dev pkg-config
-
-# Tauri v2 Linux prerequisites (WebKitGTK 4.1 + friends)
-sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev \
-  libayatana-appindicator3-dev librsvg2-dev
-
-# Node.js 18+ and Rust: install via nodesource + rustup if not present.
-
-# Runtime: clipboard + Wayland paste backends + portal
-sudo apt install wl-clipboard wtype xdg-desktop-portal
+sudo apt install wtype xdg-desktop-portal
 # GNOME: also `xdg-desktop-portal-gnome`; KDE: `xdg-desktop-portal-kde`.
+# Optional: `wl-clipboard` (test the clipboard from a terminal).
 # GNOME tray needs: `gnome-shell-extension-appindicator` (then enable it).
 # `wtype` only works on wlroots compositors; on GNOME/KDE Wayland install
 # `ydotool` (needs the `ydotoold` daemon) or `dotool` (needs `input` group).
 ```
+
+For the build toolchain see
+[Development setup → Linux — Ubuntu / Debian](#linux--ubuntu--debian).
 
 Desktop environments: KDE Plasma and GNOME are supported on both X11 and
 Wayland. On X11 (any DE, including Xfce/Cinnamon) the classic hotkey +
@@ -193,13 +239,13 @@ systemctl --user reset-failed xdg-desktop-portal-hyprland
 systemctl --user restart xdg-desktop-portal-hyprland
 ```
 
-(A green portal state is not strictly needed for the XWayland fallback,
-but Phase 2's GlobalShortcuts portal will require it.)
+(A green portal state is only needed for the GlobalShortcuts portal; the
+XWayland fallback below works without it.)
 
 ### Running on Hyprland
 
 ```bash
-npx tauri dev
+npm run tauri dev
 ```
 
 > Note: on NVIDIA proprietary drivers the app sets
@@ -232,8 +278,8 @@ falls back to the X11 plugin path — run with `GDK_BACKEND=x11` in that
 case so hotkey + auto-paste keep working:
 
 ```bash
-# Interim XWayland fallback (also the pre-Phase-2 behavior).
-GDK_BACKEND=x11 npx tauri dev
+# Interim XWayland fallback (hotkey + paste via the X11 path).
+GDK_BACKEND=x11 npm run tauri dev
 ```
 
 > Note: from-source runs need an app id the portal can resolve. The app
@@ -376,11 +422,11 @@ Note (Tauri-documented): tray *click* events don't fire on Linux — use the
 right-click menu (Settings / Stop recording / Quit), never left-click.
 On Windows and macOS, left-click opens the menu as usual.
 
-### Wayland limitations (until Phases 1–3)
+### Wayland limitations
 
 - **Global hotkey** binds via the portal on Hyprland/KDE (recent GNOME);
   Sway/river fall back to the plugin under `GDK_BACKEND=x11`, or use
-  compositor binds with `--toggle-record` (Phase 2, see above).
+  compositor binds with `--toggle-record` (see above).
 - **Auto-paste** works natively via `wtype` → `dotool` → `ydotool`
   (needs `wtype` installed; `dotool` needs the `input` group, `ydotool`
   needs the `ydotoold` daemon). If every backend fails, the transcript
@@ -391,17 +437,42 @@ On Windows and macOS, left-click opens the menu as usual.
 - **ALSA `find_matching_chmap` warnings** at startup are harmless noise from
   audio device enumeration, not errors.
 
+## macOS
+
+Build from source with the [development setup](#development-setup), then:
+
+- **Grant Accessibility permission for auto-paste.** The first time VoiceFlow
+  sends `Cmd+V`, macOS may block synthetic keystrokes. Open
+  **System Settings → Privacy & Security → Accessibility**, enable VoiceFlow,
+  and restart the app. No Input Monitoring permission is needed for the
+  hotkey itself (it is registered through the system global-shortcut API).
+- **Hotkey** — default `Cmd+Shift+F12`; change it in Settings.
+- **GPU inference (optional)** — builds are CPU-only by default. Apple
+  Silicon users can enable Metal:
+  ```bash
+  npm run tauri dev -- --features metal
+  npm run tauri build -- --features metal
+  ```
+- **Quit** — use the menu-bar icon's menu. Closing the Settings window only
+  hides it, like the other platforms.
+
 ## Settings
 
 Accessible from the system tray icon. Configurable options:
 
 | Setting | Description | Default |
 |---------|-------------|---------|
-| Model size | tiny / base / small | `base` |
+| Model size | tiny / base / small (download from Settings) | `base` |
 | Language | Transcription language or auto-detect | `en` |
-| Auto-paste | Inject result into active window | Enabled |
-| Hotkey | Global recording shortcut | `Ctrl+Shift+F12` |
+| Microphone | Capture device; Bluetooth headsets work via “Default microphone” | system default |
+| Recording mode | Hold to talk, or press once to start and again to stop | Hold |
+| Hotkey | Global recording shortcut | `Ctrl+Shift+F12` / `Cmd+Shift+F12` |
+| Auto-paste | Inject the transcript into the focused window | Enabled |
+| Paste method | `auto`, `wtype`, `dotool`, `ydotool`, or clipboard-only | `auto` |
 | Max recording | Maximum recording duration | 120 s |
+| Overlay | Which pill elements to show (dot, timer, waveform, mic, app icon) | timer + waveform |
+| Auto-start | Launch VoiceFlow at login | Disabled |
+| Theme | system / light / dark | system |
 
 Settings persist to `settings.json` in the OS app data directory with versioned schema migration.
 
@@ -417,40 +488,176 @@ Models are downloaded from [huggingface.co/ggerganov/whisper.cpp](https://huggin
 
 Legacy FP16 models (`ggml-base.bin`, etc.) are also detected if already downloaded. The app prefers quantized models when both exist.
 
-A download confirmation dialog appears for models larger than 50 MB.
+A download confirmation dialog appears for models larger than 50 MB. Model
+downloads are verified against known sizes/checksums and can be cancelled
+from Settings.
+
+Models live in the OS app-data directory:
+
+| OS | Models directory |
+|----|------------------|
+| Windows | `%APPDATA%\com.voiceflow.app\models\` |
+| macOS | `~/Library/Application Support/com.voiceflow.app/models/` |
+| Linux | `~/.local/share/com.voiceflow.app/models/` |
+
+You can also download a GGML file manually and place it there — the app
+detects it on the next Settings refresh.
 
 ## Development Setup
 
-### Prerequisites
+### 1. Install the build toolchain
 
-- **Node.js** 18+
-- **Rust** 1.75+
-- **clang / libclang** (whisper-rs's bindgen build step)
-- **Windows**: Visual Studio 2022/2026 with C++ workload
-- **Linux (Arch/Hyprland)**: `base-devel`, `cmake`, `clang`, plus the Tauri v2
-  Linux prerequisites — see [Linux / Wayland (Hyprland)](#linux--wayland-hyprland)
-- Tauri v2 prerequisites ([docs.tauri.app](https://docs.tauri.app/start/prerequisites/))
+| Requirement | Version | Why it is needed |
+|-------------|---------|------------------|
+| Node.js | 18+ (20 LTS recommended) | Vite/React frontend |
+| npm | bundled with Node | JavaScript dependencies |
+| Rust | stable, 1.77.2+ | Tauri backend |
+| C/C++ compiler | MSVC 2022 / clang / gcc | compiles whisper.cpp |
+| CMake | 3.16+ | whisper.cpp build |
+| clang / libclang | recent | whisper-rs bindgen step |
+| pkg-config + OpenSSL headers | Linux | Tauri and `ureq` TLS |
+| WebView2 | Windows 10/11 | Tauri runtime |
 
-### Install dependencies
+If you already build Tauri v2 apps you likely have all of this. The
+canonical, always-current package list lives at
+[Tauri v2 prerequisites](https://docs.tauri.app/start/prerequisites/).
+
+#### Windows 10/11
+
+Requires Windows 10/11 x64, the Microsoft C++ Build Tools, and the WebView2
+runtime (preinstalled on Windows 10/11; install the Evergreen runtime if it
+is missing).
 
 ```powershell
+winget install --id Git.Git
+winget install --id Microsoft.VisualStudio.2022.BuildTools `
+  --override "--wait --quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install --id Rustlang.Rustup
+winget install --id OpenJS.NodeJS.LTS
+winget install --id Kitware.CMake
+rustup default stable-msvc
+```
+
+Close and reopen the terminal afterwards so the updated `PATH` is picked up.
+
+#### macOS
+
+```bash
+xcode-select --install          # clang, make, git
+brew install cmake node
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+Apple Silicon users can optionally enable Metal GPU inference later (see
+[macOS](#macos)).
+
+#### Linux — Arch
+
+```bash
+# Build toolchain
+sudo pacman -S --needed base-devel cmake clang pkgconf openssl nodejs npm rust
+
+# Tauri v2 / WebKitGTK runtime + build headers
+sudo pacman -S --needed webkit2gtk-4.1 gtk3 libayatana-appindicator librsvg
+```
+
+#### Linux — Ubuntu / Debian
+
+```bash
+sudo apt update
+sudo apt install -y build-essential cmake clang libclang-dev curl file \
+  libssl-dev pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
+  libayatana-appindicator3-dev librsvg2-dev
+
+# Node 18+ (Ubuntu 22.04's apt Node is too old):
+curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+sudo apt install -y nodejs
+
+# Rust
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+Ubuntu 22.04+ and Debian 12+ ship `libwebkit2gtk-4.1-dev`. On older
+releases, upgrade or use the Tauri prerequisites guide.
+
+#### Linux — Fedora
+
+```bash
+sudo dnf install -y gcc-c++ make cmake clang clang-devel \
+  pkgconf-pkg-config openssl-devel webkit2gtk4.1-devel gtk3-devel \
+  libappindicator-gtk3-devel librsvg2-devel nodejs npm
+
+# Rust
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+### 2. Clone and install frontend dependencies
+
+```bash
+git clone https://github.com/kalactor/VoiceFlow.git
+cd VoiceFlow
 npm install
 ```
 
-### Run in development
+`npm install` also installs the Tauri CLI locally, so no global `cargo
+install tauri-cli` is needed.
 
-```powershell
-npx tauri dev
-```
-
-### Build (CPU-only)
-
-Works on Windows, Linux, and macOS with no GPU toolkit required (uses
-multi-threaded OpenMP CPU inference):
+### 3. Run in development
 
 ```bash
-npx tauri build
+npm run tauri dev
 ```
+
+This starts Vite on `http://localhost:1420` and builds/launches the Rust app.
+The first build compiles whisper.cpp and takes several minutes; later builds
+are incremental. On a fresh install Settings opens automatically and
+downloads the base model; after that the app starts hidden and you open
+Settings from the tray / menu-bar icon.
+
+The equivalent direct invocation is `npm run tauri -- dev`.
+
+### 4. Build a release
+
+CPU-only builds work on Windows, Linux, and macOS with no GPU toolkit
+(multi-threaded OpenMP inference):
+
+```bash
+npm run tauri build
+```
+
+Artifacts:
+
+| OS | Output |
+|----|--------|
+| Windows | `src-tauri/target/release/bundle/nsis/*-setup.exe`, `bundle/msi/*.msi` |
+| macOS | `src-tauri/target/release/bundle/macos/VoiceFlow.app` |
+| Linux | `src-tauri/target/release/voiceflow-tauri` (add `deb`/`rpm`/`appimage` to `bundle.targets` for packages) |
+
+Add `--features cuda` (Windows/Linux + NVIDIA) or `--features metal`
+(macOS Apple Silicon) for GPU inference — see the next section.
+
+### 5. First-run checklist
+
+1. The tray / menu-bar icon appears.
+2. Settings → microphone is selected and a model finishes downloading.
+3. Holding the shortcut shows the overlay and a live timer.
+4. Releasing it shows “Transcribing…”, then the transcript appears in the
+   focused text field.
+5. If insertion fails, the transcript remains on the clipboard — see
+   [Troubleshooting](#troubleshooting).
+
+### Runtime packages (Linux, end users)
+
+These are needed to *use* the app, not to build it. Details and compositor
+rules are in [Linux / Wayland](#linux--wayland).
+
+| Need | Hyprland / Sway / wlroots | KDE / GNOME Wayland | X11 |
+|------|---------------------------|---------------------|-----|
+| Global hotkey | `xdg-desktop-portal` + compositor portal backend | same | built in |
+| Auto-paste | `wtype` (or `dotool` / `ydotool`) | `dotool` or `ydotool` (needs `ydotoold`) | built in |
+| Clipboard | built in (data-control protocol); `wl-clipboard` optional for testing | same | built in |
+| Tray icon | any StatusNotifierItem host (Waybar, Noctalia, KDE) | KDE native; GNOME needs the AppIndicator extension | SNI host |
+| Overlay | Hyprland window rule (required) | floating/position rules recommended | none |
 
 ### GPU support with CUDA (NVIDIA GPU acceleration)
 
@@ -483,13 +690,13 @@ $env:NVCC_PREPEND_FLAGS = "-Xcompiler=/Zc:preprocessor"
 Then run in development with GPU enabled:
 
 ```powershell
-npx tauri dev --features cuda
+npm run tauri dev -- --features cuda
 ```
 
 Or build the release installer with GPU enabled:
 
 ```powershell
-npx tauri build --features cuda
+npm run tauri build -- --features cuda
 ```
 
 #### Linux (Ubuntu / Debian / Arch)
@@ -519,10 +726,10 @@ Then build or run with the `cuda` feature:
 
 ```bash
 # Development
-npx tauri dev --features cuda
+npm run tauri dev -- --features cuda
 
 # Release build
-npx tauri build --features cuda
+npm run tauri build -- --features cuda
 ```
 
 If `nvcc` uses a newer host GCC than CUDA supports, point it at an older
@@ -635,6 +842,85 @@ Alt+Space
 ```
 
 If a shortcut is already claimed by another application, an error is shown in Settings.
+
+### Nothing happens when I press the shortcut (Linux Wayland)
+
+Check the session and the portal:
+
+```bash
+echo "$XDG_SESSION_TYPE $XDG_CURRENT_DESKTOP $WAYLAND_DISPLAY"
+systemctl --user status xdg-desktop-portal xdg-desktop-portal-hyprland
+hyprctl globalshortcuts   # Hyprland: should list com.voiceflow.app:voiceflow-record
+```
+
+The portal only *registers* the shortcut — the compositor assigns the key.
+On Hyprland bind it explicitly:
+
+```ini
+bind = CTRL SHIFT, F12, global, com.voiceflow.app:voiceflow-record
+```
+
+On Sway/river (no GlobalShortcuts portal), use compositor-native binds with
+`--toggle-record`; see
+[Compositor-native binds](#compositor-native-binds-alternative-any-compositor).
+
+### Auto-paste does not work (Linux Wayland)
+
+- **Hyprland / Sway / wlroots** — install `wtype`.
+- **GNOME / KDE Wayland** — install `dotool` (add your user to the `input`
+  group) or `ydotool` (start the `ydotoold` daemon).
+- Set **Settings → Paste method → auto**, or pin one backend to test it in
+  isolation.
+- The log shows `paste: attempting backend=…` and `paste: succeeded …`. If
+  every backend fails, the transcript stays on the clipboard and the overlay
+  tells you to paste manually.
+
+### Overlay is transparent, ghosted, or square (Linux)
+
+The overlay is an opaque 200×44 window; the compositor has to clip it into
+the capsule and keep it fully opaque. Apply the Hyprland rule from
+[Hyprland window rules](#hyprland-window-rules-recording-overlay) — in
+particular `rounding = 22`, `opacity = "1.0 override 1.0 override"`, and
+`no_dim`. Without compositor rounding the overlay appears as a dark
+rectangle on Wayland. On other Wayland compositors, add an equivalent
+rounded-corner rule if the compositor supports one.
+
+### macOS: transcript is copied but not pasted
+
+Grant Accessibility permission: **System Settings → Privacy & Security →
+Accessibility → VoiceFlow**, then restart the app. The transcript is still
+copied to the clipboard when permission is missing.
+
+### Build fails with “CMake not installed” or bindgen errors
+
+Install `cmake` and `clang` / `libclang`:
+
+```bash
+# Arch
+sudo pacman -S --needed cmake clang
+# Ubuntu / Debian
+sudo apt install cmake clang libclang-dev
+# Fedora
+sudo dnf install cmake clang clang-devel
+# macOS
+brew install cmake
+```
+
+### App window is blank or crashes on Linux (NVIDIA)
+
+The app sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` on Linux unless you override
+it, because WebKitGTK's dmabuf renderer can kill the Wayland client with
+`Error 71`. If you launch VoiceFlow through a wrapper or desktop file that
+sets that variable to `0`, remove the override. If a window still paints
+incorrectly, include the WebKitGTK version and GPU driver in a bug report.
+
+### First launch shows no window
+
+After the first run (when a model already exists) VoiceFlow is a tray app and
+deliberately starts hidden. Open the tray / menu-bar icon and choose
+**Settings**. Closing Settings only hides it; use **Quit** in the tray menu
+to exit. On a truly fresh install the Settings window opens automatically to
+download the base model.
 
 ## Architecture Notes
 
