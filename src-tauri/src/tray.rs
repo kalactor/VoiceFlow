@@ -119,11 +119,17 @@ pub fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
     let menu = build_menu(app.handle(), false)?;
     let icon = base_icon().ok_or("Failed to decode tray icon")?;
 
+    // On Wayland (Hyprland+Noctalia) the tray lives in Noctalia's
+    // StatusNotifierWatcher layer, not in an X11 systray. Left-click
+    // `show_menu_on_left_click` is X11-specific there and a no-op on
+    // Noctalia (which opens the bar popup instead). Keep it on X11/Win
+    // where the menu should open on left-click.
+    let show_on_left = !crate::platform::is_linux_wayland();
     let _tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .tooltip("VoiceFlow")
         .menu(&menu)
-        .show_menu_on_left_click(true)
+        .show_menu_on_left_click(show_on_left)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "quit" => {
                 crate::graceful_shutdown(app);
@@ -133,17 +139,7 @@ pub fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
             }
             "settings" => {
                 app.emit("open-settings", ()).ok();
-                if let Some(main) = app.get_webview_window("main") {
-                    if let Err(e) = main.show() {
-                        tracing::warn!("tray: failed to show main window: {}", e);
-                    }
-                    if let Err(e) = main.unminimize() {
-                        tracing::warn!("tray: failed to unminimize main window: {}", e);
-                    }
-                    if let Err(e) = main.set_focus() {
-                        tracing::warn!("tray: failed to focus main window: {}", e);
-                    }
-                }
+                show_main_window(app);
             }
             _ => {}
         })
@@ -152,16 +148,43 @@ pub fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
-pub fn show_already_running(app: &tauri::AppHandle) {
+/// Show the Settings window.
+///
+/// On Wayland, `set_focus()`/`unminimize()` on a freshly-mapped window send
+/// activation/`deiconify` requests that race the surface configure handshake
+/// and get the client killed with a fatal Wayland protocol error (Error 71).
+/// Those calls report `Ok` and die asynchronously at dispatch time, so the
+/// failure can't be caught — the requests must not be sent at all. Hence:
+/// a hidden window gets `show()` alone (the compositor focuses new maps on
+/// its own), a minimized window gets `unminimize()` (safe: its surface is
+/// already configured), and an already-visible window is left untouched.
+/// Other platforms keep the legacy show + unminimize + focus sequence.
+fn show_main_window(app: &tauri::AppHandle) {
     if let Some(main) = app.get_webview_window("main") {
-        if let Err(e) = main.show() {
-            tracing::warn!("single-instance: failed to show main window: {}", e);
-        }
-        if let Err(e) = main.unminimize() {
-            tracing::warn!("single-instance: failed to unminimize main window: {}", e);
-        }
-        if let Err(e) = main.set_focus() {
-            tracing::warn!("single-instance: failed to focus main window: {}", e);
+        if crate::platform::is_linux_wayland() {
+            if main.is_minimized().unwrap_or(false) {
+                if let Err(e) = main.unminimize() {
+                    tracing::warn!("tray: failed to unminimize main window: {}", e);
+                }
+            } else if !main.is_visible().unwrap_or(false) {
+                if let Err(e) = main.show() {
+                    tracing::warn!("tray: failed to show main window: {}", e);
+                }
+            }
+        } else {
+            if let Err(e) = main.show() {
+                tracing::warn!("tray: failed to show main window: {}", e);
+            }
+            if let Err(e) = main.unminimize() {
+                tracing::warn!("tray: failed to unminimize main window: {}", e);
+            }
+            if let Err(e) = main.set_focus() {
+                tracing::warn!("tray: failed to focus main window: {}", e);
+            }
         }
     }
+}
+
+pub fn show_already_running(app: &tauri::AppHandle) {
+    show_main_window(app);
 }

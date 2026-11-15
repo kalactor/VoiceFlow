@@ -26,9 +26,13 @@ thiserror = "2"
 cpal = "0.15"
 hound = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
-whisper-rs = { version = "0.14", features = ["openmp"] }
-arboard = "3"
-enigo = "0.3"
+whisper-rs = { version = "0.16", features = ["openmp"] }
+arboard = { version = "3", features = ["wayland-data-control"] }
+# Pure-Rust X11/XTest backend instead of the default libxdo FFI backend:
+# same key injection on X11 with no extra system library to install
+# (irrelevant on Wayland/Windows/macOS, where enigo is not used or has
+# native backends).
+enigo = { version = "0.3", default-features = false, features = ["x11rb"] }
 ureq = "2"
 ringbuf = "0.4"
 regex = "1"
@@ -44,6 +48,12 @@ tracing-appender = "0.2"
 default = []
 cuda = ["whisper-rs/cuda"]
 metal = ["whisper-rs/metal"]
+
+# Wayland hotkey portal (Phase 2) + stream helpers. Linux-only so
+# Windows/macOS builds never pay for (or break on) portal bindings.
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.13", features = ["global_shortcuts"] }
+futures-util = "0.3"
 
 [profile.release]
 opt-level = 3
@@ -66,6 +76,11 @@ too_many_lines = "allow"
 cast_possible_truncation = "allow"
 cast_precision_loss = "allow"
 cast_sign_loss = "allow"
+# Tauri command arguments arrive owned (AppHandle, State, String from IPC);
+# taking them by value is the framework's calling convention.
+needless_pass_by_value = "allow"
+# Settings structs legitimately carry several independent feature flags.
+struct_excessive_bools = "allow"
 # Explicit promotions for things we care about.
 unwrap_used = "warn"
 expect_used = "warn"

@@ -1,6 +1,9 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::HeapRb;
+use rubato::{
+    Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -31,7 +34,7 @@ pub fn request_cancel_transcription() {
 }
 
 /// Clear the stop flag so the next recording starts fresh.
-/// Called by RecordingGuard::acquire to prevent stale __STOPPED_EARLY__.
+/// Called by `RecordingGuard::acquire` to prevent stale __`STOPPED_EARLY`__.
 pub fn reset_stop_flag() {
     STOP_RECORDING.store(false, Ordering::SeqCst);
     CANCEL_TRANSCRIPTION.store(false, Ordering::SeqCst);
@@ -58,10 +61,21 @@ pub fn record_audio(
     let host = cpal::default_host();
     let device = match microphone_id {
         Some(id) if !id.is_empty() => {
-            host.input_devices()
-                .map_err(|e| format!("Failed to enumerate microphones: {}", e))?
-                .find(|d| d.name().map(|n| n == id).unwrap_or(false))
-                .ok_or_else(|| format!("Selected microphone '{}' not found.", id))?
+            let mut devices = host
+                .input_devices()
+                .map_err(|e| format!("Failed to enumerate microphones: {e}"))?;
+            if let Some(d) = devices.find(|d| d.name().is_ok_and(|n| n == id)) {
+                d
+            } else {
+                // Stale saved id (device unplugged, or hidden by list
+                // curation): fall back to default instead of failing.
+                tracing::warn!(
+                    "Selected microphone '{id}' not found. Falling back to default input."
+                );
+                host.default_input_device().ok_or(
+                    "No microphone found. Please connect an audio input device and try again.",
+                )?
+            }
         }
         _ => host
             .default_input_device()
@@ -70,7 +84,7 @@ pub fn record_audio(
 
     let config = device
         .default_input_config()
-        .map_err(|e| format!("Config error: {}", e))?;
+        .map_err(|e| format!("Config error: {e}"))?;
 
     let sample_rate = config.sample_rate().0;
     let channels = config.channels() as usize;
@@ -97,37 +111,37 @@ pub fn record_audio(
                 |err| tracing::warn!("Audio stream error: {}", err),
                 None,
             )
-            .map_err(|e| format!("Stream error: {}", e))?,
+            .map_err(|e| format!("Stream error: {e}"))?,
         cpal::SampleFormat::I16 => device
             .build_input_stream(
                 &stream_config,
                 move |data: &[i16], _: &cpal::InputCallbackInfo| {
                     for frame in data.chunks(channels) {
-                        let s = frame[0] as f32 / i16::MAX as f32;
+                        let s = f32::from(frame[0]) / f32::from(i16::MAX);
                         let _ = producer.try_push(s);
                     }
                 },
                 |err| tracing::warn!("Audio stream error: {}", err),
                 None,
             )
-            .map_err(|e| format!("Stream error: {}", e))?,
+            .map_err(|e| format!("Stream error: {e}"))?,
         cpal::SampleFormat::U16 => device
             .build_input_stream(
                 &stream_config,
                 move |data: &[u16], _: &cpal::InputCallbackInfo| {
                     for frame in data.chunks(channels) {
-                        let s = (frame[0] as f32 / u16::MAX as f32) * 2.0 - 1.0;
+                        let s = (f32::from(frame[0]) / f32::from(u16::MAX)) * 2.0 - 1.0;
                         let _ = producer.try_push(s);
                     }
                 },
                 |err| tracing::warn!("Audio stream error: {}", err),
                 None,
             )
-            .map_err(|e| format!("Stream error: {}", e))?,
-        fmt => return Err(format!("Unsupported audio sample format: {:?}", fmt)),
+            .map_err(|e| format!("Stream error: {e}"))?,
+        fmt => return Err(format!("Unsupported audio sample format: {fmt:?}")),
     };
 
-    stream.play().map_err(|e| format!("Play error: {}", e))?;
+    stream.play().map_err(|e| format!("Play error: {e}"))?;
 
     // Graceful early exit: user released key before recording started.
     if already_stopped {
@@ -223,9 +237,9 @@ pub fn record_audio(
         let remaining = cap.saturating_sub(start.elapsed());
         let timeout = remaining.min(Duration::from_millis(200));
         match rx.recv_timeout(timeout) {
-            Ok(()) => break,                          // stop requested
-            Err(mpsc::RecvTimeoutError::Timeout) => continue, // check cap
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            // Stop requested, or the sender went away: either way, finish.
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
     crate::tray::set_title(app, None);
@@ -268,9 +282,9 @@ pub fn transcribe_with_ctx(
     ctx: &whisper_rs::WhisperContext,
     language: &str,
 ) -> Result<TranscriptionResult, String> {
-    use whisper_rs::FullParams;
+    use whisper_rs::{FullParams, SamplingStrategy};
 
-    let mut params = FullParams::new(Default::default());
+    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of:1 });
     if language == "auto" {
         params.set_language(None);
     } else {
@@ -284,7 +298,8 @@ pub fn transcribe_with_ctx(
     // ── Performance optimizations ─────────────────────────────────
     // Use all available CPU cores (whisper.cpp defaults to 4).
     let n_threads = std::thread::available_parallelism()
-        .map(|n| n.get() as i32)
+        .ok()
+        .and_then(|n| i32::try_from(n.get()).ok())
         .unwrap_or(4);
     params.set_n_threads(n_threads);
     // For typical voice recordings (<60 s) a single segment avoids
@@ -297,13 +312,13 @@ pub fn transcribe_with_ctx(
 
     tracing::info!(n_threads, "whisper: using {} threads", n_threads);
 
-    let mut state = ctx.create_state().map_err(|e| format!("State error: {}", e))?;
+    let mut state = ctx.create_state().map_err(|e| format!("State error: {e}"))?;
 
     let resample_start = std::time::Instant::now();
-    let samples_16k = if sample_rate != 16000 {
-        resample(audio_data, sample_rate, 16000)
-    } else {
+    let samples_16k = if sample_rate == 16000 {
         audio_data.to_vec()
+    } else {
+        resample(audio_data, sample_rate, 16000)
     };
     if CANCEL_TRANSCRIPTION.load(Ordering::SeqCst) {
         return Err("Transcription cancelled".to_string());
@@ -328,20 +343,21 @@ pub fn transcribe_with_ctx(
     let infer_start = std::time::Instant::now();
     state
         .full(params, &trimmed)
-        .map_err(|e| format!("Transcription error: {}", e))?;
+        .map_err(|e| format!("Transcription error: {e}"))?;
     let infer_ms = infer_start.elapsed().as_millis();
     tracing::info!(infer_ms, "whisper: inference took {}ms", infer_ms);
 
-    let num_segments = state
-        .full_n_segments()
-        .map_err(|e| format!("Segment error: {}", e))?;
+    let num_segments = state.full_n_segments();
 
     let mut text = String::new();
     for i in 0..num_segments {
         let segment = state
-            .full_get_segment_text(i)
-            .map_err(|e| format!("Text error: {}", e))?;
-        text.push_str(&segment);
+            .get_segment(i)
+            .ok_or_else(|| format!("Segment {i} out of bounds"))?;
+        let segment_text = segment
+            .to_str_lossy()
+            .map_err(|e| format!("Text error: {e}"))?;
+        text.push_str(&segment_text);
         text.push(' ');
     }
 
@@ -359,10 +375,6 @@ fn resample(input: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
     if from_rate == to_rate || input.is_empty() {
         return input.to_vec();
     }
-
-    use rubato::{
-        Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
-    };
 
     let params = SincInterpolationParameters {
         sinc_len: 64,
@@ -385,8 +397,6 @@ fn resample(input: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
         let mut success = true;
 
         while offset < input.len() {
-            let remaining = input.len() - offset;
-            let is_last = remaining <= chunk_size;
             let end = (offset + chunk_size).min(input.len());
             let chunk = &input[offset..end];
 
@@ -404,16 +414,13 @@ fn resample(input: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
             };
 
             let waves_in = [slice];
-            match resampler.process(&waves_in, if is_last { None } else { None }) {
-                Ok(mut waves_out) => {
-                    if let Some(channel) = waves_out.pop() {
-                        output.extend_from_slice(&channel);
-                    }
+            if let Ok(mut waves_out) = resampler.process(&waves_in, None) {
+                if let Some(channel) = waves_out.pop() {
+                    output.extend_from_slice(&channel);
                 }
-                Err(_) => {
-                    success = false;
-                    break;
-                }
+            } else {
+                success = false;
+                break;
             }
             offset += chunk_size;
         }

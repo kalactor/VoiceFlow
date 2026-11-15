@@ -51,9 +51,15 @@ voiceflow-tauri/
 │   ├── main.tsx                  # Entry point
 │   ├── styles.css                # Tailwind base
 │   ├── components/
-│   │   ├── Overlay.tsx           # Recording indicator overlay
+│   │   ├── Overlay.tsx           # Recording indicator overlay (pill)
 │   │   ├── SettingsPage.tsx      # Settings UI + model management
-│   │   └── Waveform.tsx          # Animated waveform visualizer
+│   │   ├── DictionaryPanel.tsx   # Dictionary editor (phrase replacements)
+│   │   ├── HistoryPanel.tsx      # Transcription history + stats
+│   │   ├── FirstLaunchSplash.tsx # First-run onboarding overlay
+│   │   ├── TranscriptToast.tsx   # Transcript result toast
+│   │   ├── CustomSelect.tsx      # Accessible dropdown (flip/scroll/truncate)
+│   │   ├── WindowChrome.tsx      # Custom titlebar (frameless window)
+│   │   └── macos.tsx             # macOS-style UI helpers
 │   └── hooks/
 │       └── useRecording.ts       # Backend event listener hook
 ├── src-tauri/                    # Rust backend
@@ -62,9 +68,16 @@ voiceflow-tauri/
 │   │   ├── main.rs               # Entry point
 │   │   ├── audio.rs              # Audio capture, resampling, transcription
 │   │   ├── models.rs             # Model discovery, download, quantized support
-│   │   ├── injector.rs           # Clipboard paste injection
+│   │   ├── injector.rs           # Clipboard + paste-backend chain (Wayland/X11)
+│   │   ├── platform.rs           # Session/compositor detection (X11/Wayland)
+│   │   ├── portal.rs             # Wayland GlobalShortcuts portal (Linux only)
+│   │   ├── mics.rs               # Microphone list curation
+│   │   ├── history.rs            # Transcription history store + export
+│   │   ├── dictionary.rs         # Phrase-replacement dictionary
 │   │   ├── logging.rs            # Tracing init, file rotation, panic hook
-│   │   └── tray.rs               # System tray setup
+│   │   └── tray.rs               # System tray / top-bar indicator
+│   ├── capabilities/             # Tauri v2 permission sets
+│   ├── examples/bench.rs         # CPU/GPU transcription benchmark
 │   ├── Cargo.toml
 │   ├── clippy.toml
 │   └── tauri.conf.json
@@ -97,6 +110,279 @@ Download the latest release:
 ### From Source
 
 See [Development Setup](#development-setup) below.
+
+- **Linux**: no packaged installer yet — run from source
+  (see [Linux / Wayland (Hyprland)](#linux--wayland-hyprland)).
+
+## Linux / Wayland (Hyprland)
+
+> Status: native Wayland support is implemented (see `WAYLAND.md`).
+> Auto-paste uses the `wtype` → `dotool` → `ydotool` chain (Settings →
+> General → Output → Paste method); the global hotkey binds through the
+> `org.freedesktop.portal.GlobalShortcuts` portal on Hyprland/KDE (and
+> recent GNOME), with compositor-native binds (`--toggle-record`) and an
+> XWayland plugin fallback for compositors without portal support
+> (Sway/river). Mic capture, Whisper, settings, history, and dictionary
+> work unchanged on Linux.
+
+### Required packages (Arch)
+
+```bash
+# Build tools (cmake is required — whisper.cpp compiles from source;
+# without it the build fails with "is `cmake` not installed?";
+# clang/libclang is required by whisper-rs's bindgen step)
+sudo pacman -S --needed base-devel cmake clang nodejs npm rust
+
+# Tauri v2 Linux prerequisites (notably webkit2gtk-4.1) —
+# full list at https://docs.tauri.app/start/prerequisites/
+
+# Runtime: clipboard, Wayland paste backend, portals
+sudo pacman -S --needed wl-clipboard wtype \
+  xdg-desktop-portal xdg-desktop-portal-hyprland
+
+# Optional: Noctalia already hosts the tray widget out of the box;
+# install `waybar` only if you want the Waybar tray instead.
+# Optional alternate paste backend (AUR): `dotool`
+```
+
+### Required packages (Ubuntu / Debian)
+
+```bash
+# Build tools (cmake required — whisper.cpp compiles from source;
+# clang/libclang required by whisper-rs's bindgen step)
+sudo apt install build-essential cmake clang libclang-dev curl file libssl-dev pkg-config
+
+# Tauri v2 Linux prerequisites (WebKitGTK 4.1 + friends)
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev \
+  libayatana-appindicator3-dev librsvg2-dev
+
+# Node.js 18+ and Rust: install via nodesource + rustup if not present.
+
+# Runtime: clipboard + Wayland paste backends + portal
+sudo apt install wl-clipboard wtype xdg-desktop-portal
+# GNOME: also `xdg-desktop-portal-gnome`; KDE: `xdg-desktop-portal-kde`.
+# GNOME tray needs: `gnome-shell-extension-appindicator` (then enable it).
+# `wtype` only works on wlroots compositors; on GNOME/KDE Wayland install
+# `ydotool` (needs the `ydotoold` daemon) or `dotool` (needs `input` group).
+```
+
+Desktop environments: KDE Plasma and GNOME are supported on both X11 and
+Wayland. On X11 (any DE, including Xfce/Cinnamon) the classic hotkey +
+paste path is used automatically; on Wayland the portal hotkey + paste
+chain kicks in based on the detected compositor.
+
+### Portal health check
+
+```bash
+echo "$XDG_SESSION_TYPE $XDG_CURRENT_DESKTOP $WAYLAND_DISPLAY"
+# expect: wayland Hyprland wayland-1
+
+systemctl --user status xdg-desktop-portal xdg-desktop-portal-hyprland
+busctl --user list | grep -i portal
+# expect: org.freedesktop.portal.Desktop owned, plus
+# org.freedesktop.impl.portal.desktop.hyprland listed
+```
+
+If `xdg-desktop-portal-hyprland` failed with
+`[CRITICAL] Couldn't connect to a wayland compositor`, the systemd user
+environment is missing the Wayland sockets — re-import and restart:
+
+```bash
+systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE
+systemctl --user reset-failed xdg-desktop-portal-hyprland
+systemctl --user restart xdg-desktop-portal-hyprland
+```
+
+(A green portal state is not strictly needed for the XWayland fallback,
+but Phase 2's GlobalShortcuts portal will require it.)
+
+### Running on Hyprland
+
+```bash
+npx tauri dev
+```
+
+> Note: on NVIDIA proprietary drivers the app sets
+> `WEBKIT_DISABLE_DMABUF_RENDERER=1` itself at startup (WebKitGTK's dmabuf
+> renderer otherwise kills the Wayland client with `Error 71` the first
+> time a window maps). Export it manually only to override that default.
+
+The global hotkey binds automatically through the desktop portal
+(`org.freedesktop.portal.GlobalShortcuts`) — no XWayland needed for it.
+The portal only *registers* the shortcut; the key itself is assigned
+compositor-side:
+
+```ini
+# hyprland.conf — bind any key to the registered VoiceFlow shortcut:
+bind = CTRL SHIFT, F12, global, com.voiceflow.app:voiceflow-record
+```
+
+For Hyprland 0.57+ with the Lua config (`binds.lua`), the equivalent is:
+
+```lua
+hl.bind("CTRL + SHIFT + F12", hl.dsp.global("com.voiceflow.app:voiceflow-record"))
+```
+
+(`hyprctl globalshortcuts` lists the registration. On KDE/recent GNOME
+the Settings hotkey is offered as the default trigger instead.)
+On first bind the compositor may show a consent dialog; the assigned
+trigger is logged (`portal: bound …`). Changing the hotkey in Settings
+rebinds it live. If the portal cannot bind (e.g. Sway/river), the app
+falls back to the X11 plugin path — run with `GDK_BACKEND=x11` in that
+case so hotkey + auto-paste keep working:
+
+```bash
+# Interim XWayland fallback (also the pre-Phase-2 behavior).
+GDK_BACKEND=x11 npx tauri dev
+```
+
+> Note: from-source runs need an app id the portal can resolve. The app
+> writes a `NoDisplay` `com.voiceflow.app.desktop` entry (pointing at the
+> running binary, never overwritten) on first Wayland launch; packaged
+> installs ship their own.
+
+### Compositor-native binds (alternative, any compositor)
+
+Instead of (or alongside) the portal, bind keys in the compositor to
+drive the running tray app — works on Sway/River too:
+
+```ini
+# hyprland.conf — toggle mode (press to start, press again to stop):
+bind = SUPER, V, exec, voiceflow-tauri --toggle-record
+
+# Hold mode without portal (press … release):
+bind  = SUPER, V, exec, voiceflow-tauri --start-recording
+bindr = SUPER, V, exec, voiceflow-tauri --stop-recording
+```
+
+Available flags: `--toggle-record`, `--start-recording`,
+`--stop-recording`. The tray app must already be running (a cold start
+carrying a flag boots normally).
+
+### Hyprland window rules (recording overlay)
+
+The overlay (title `VoiceFlow Overlay`, class `voiceflow-tauri`, 200×44
+pill) cannot pin itself on Wayland (`always_on_top` / `set_position` are
+no-ops) — pin it from the compositor side so it floats above the focused
+window while recording.
+
+> **This rule is required for auto-paste to work.** `nofocus` is the
+> important part: without it Hyprland gives the overlay keyboard focus
+> when it maps, so the `wtype`/`ydotool` Ctrl+V lands in the overlay
+> instead of the app you were typing into. The rule also stops the pill
+> from being draggable/clickable and removes the border + shadow that
+> otherwise draw a box around the pill.
+
+Match on the **title** (`VoiceFlow Overlay`) — the overlay and the main
+Settings window share the class `voiceflow-tauri`, so a class-only rule
+would wrongly float/unfocus Settings too. The title is unique to the pill.
+
+#### Lua config (Hyprland 0.55+)
+
+Since Hyprland 0.55 the config is Lua (`hyprland.lua`, `hl.*` API). Each
+`hl.window_rule` takes a `match` table plus the effects to apply. `no_focus`
+is the one that fixes auto-paste; `border_size = 0` removes the box:
+
+```lua
+-- hyprland.lua
+for _, effect in ipairs({
+    { float      = true },
+    { pin        = true },
+    { no_focus   = true },  -- keeps focus on your app so paste lands there
+    { no_blur    = true },
+    { border_size = 0 },    -- replaces the old `noborder`
+}) do
+    local rule = { match = { title = "^(VoiceFlow Overlay)$" } }
+    for k, v in pairs(effect) do rule[k] = v end
+    hl.window_rule(rule)
+end
+```
+
+Or spelled out one rule per effect (equivalent, more explicit):
+
+```lua
+hl.window_rule({ match = { title = "^(VoiceFlow Overlay)$" }, float = true })
+hl.window_rule({ match = { title = "^(VoiceFlow Overlay)$" }, pin = true })
+hl.window_rule({ match = { title = "^(VoiceFlow Overlay)$" }, no_focus = true })
+hl.window_rule({ match = { title = "^(VoiceFlow Overlay)$" }, no_blur = true })
+hl.window_rule({ match = { title = "^(VoiceFlow Overlay)$" }, border_size = 0 })
+hl.window_rule({ match = { title = "^(VoiceFlow Overlay)$" }, no_shadow = true })
+hl.window_rule({ match = { title = "^(VoiceFlow Overlay)$" }, no_anim = true })
+hl.window_rule({ match = { title = "^(VoiceFlow Overlay)$" }, opacity = "1.0 1.0" })
+-- 22 = half the overlay height: clips the square window surface into a pill.
+hl.window_rule({ match = { title = "^(VoiceFlow Overlay)$" }, rounding = 22 })
+```
+
+`opacity = "1.0 1.0"` matters because the overlay never takes focus: the
+global `inactive_opacity` would otherwise permanently dim it. `rounding`
+clips the 200×44 window into the capsule shape; the overlay paints an
+opaque pill that fills the whole window, so this keeps the corners clean
+even on stacks where WebKitGTK's per-pixel alpha is unreliable.
+
+#### hyprlang config (Hyprland ≤ 0.54)
+
+If you still use the classic `hyprland.conf`:
+
+```ini
+# Hyprland 0.52–0.54
+windowrule = float,       title:^(VoiceFlow Overlay)$
+windowrule = pin,         title:^(VoiceFlow Overlay)$
+windowrule = no_focus on, title:^(VoiceFlow Overlay)$
+windowrule = no_blur on,  title:^(VoiceFlow Overlay)$
+windowrule = border_size 0, title:^(VoiceFlow Overlay)$
+windowrule = rounding 22, title:^(VoiceFlow Overlay)$
+windowrule = opacity 1.0 1.0, title:^(VoiceFlow Overlay)$
+
+# Older (≤ 0.52) single-line v2 alias:
+# windowrulev2 = float, pin, nofocus, noborder, noshadow, rounding 22, opacity 1.0 1.0, title:^(VoiceFlow Overlay)$
+```
+
+After editing, reload with `hyprctl reload`. Verify the overlay's title
+while recording with `hyprctl clients | grep -A2 -i voiceflow`.
+
+### Tray icon
+
+The tray is the recording indicator on Wayland (icon badge + `● MM:SS`
+title + tooltip; see `WAYLAND.md` "Dynamic tray"). It needs a host:
+
+The tray uses the standard StatusNotifierItem / AppIndicator protocol, so
+any SNI-capable host shows it:
+
+- **KDE Plasma**: works out of the box — the system tray hosts it natively
+  (X11 and Wayland).
+- **GNOME**: the built-in top bar drops legacy tray icons; install the
+  [AppIndicator and KStatusNotifierItem Support](https://extensions.gnome.org/extension/615/appindicator-support/)
+  extension (packaged as `gnome-shell-extension-appindicator` on
+  Ubuntu/Debian, `gnome-shell-extension-appindicator` on Arch) and the icon
+  appears.
+- **Noctalia** (Hyprland): already enabled — the default bar includes the
+  `tray` widget.
+- **Waybar** (Hyprland/Sway/wlroots): add a `tray` module:
+
+```jsonc
+// ~/.config/waybar/config
+"modules-right": [ /* … */ "tray" ],
+"tray": { "icon-size": 18, "spacing": 8 }
+```
+
+Note (Tauri-documented): tray *click* events don't fire on Linux — use the
+right-click menu (Settings / Stop recording / Quit), never left-click.
+On Windows and macOS, left-click opens the menu as usual.
+
+### Wayland limitations (until Phases 1–3)
+
+- **Global hotkey** binds via the portal on Hyprland/KDE (recent GNOME);
+  Sway/river fall back to the plugin under `GDK_BACKEND=x11`, or use
+  compositor binds with `--toggle-record` (Phase 2, see above).
+- **Auto-paste** works natively via `wtype` → `dotool` → `ydotool`
+  (needs `wtype` installed; `dotool` needs the `input` group, `ydotool`
+  needs the `ydotoold` daemon). If every backend fails, the transcript
+  stays on the clipboard and the overlay tells you to paste manually.
+  The XWayland fallback below remains an alternative.
+- **Overlay position** is compositor-controlled → the pin rules above are the
+  fix; custom drag position is best-effort on Wayland.
+- **ALSA `find_matching_chmap` warnings** at startup are harmless noise from
+  audio device enumeration, not errors.
 
 ## Settings
 
@@ -132,7 +418,10 @@ A download confirmation dialog appears for models larger than 50 MB.
 
 - **Node.js** 18+
 - **Rust** 1.75+
-- **Visual Studio 2022/2026** with C++ workload
+- **clang / libclang** (whisper-rs's bindgen build step)
+- **Windows**: Visual Studio 2022/2026 with C++ workload
+- **Linux (Arch/Hyprland)**: `base-devel`, `cmake`, `clang`, plus the Tauri v2
+  Linux prerequisites — see [Linux / Wayland (Hyprland)](#linux--wayland-hyprland)
 - Tauri v2 prerequisites ([docs.tauri.app](https://docs.tauri.app/start/prerequisites/))
 
 ### Install dependencies
@@ -149,11 +438,21 @@ npx tauri dev
 
 ### Build (CPU-only)
 
-```powershell
+Works on Windows, Linux, and macOS with no GPU toolkit required (uses
+multi-threaded OpenMP CPU inference):
+
+```bash
 npx tauri build
 ```
 
 ### GPU support with CUDA (NVIDIA GPU acceleration)
+
+CUDA is opt-in via the `cuda` Cargo feature and works on both Windows and
+Linux. Without the feature the app builds CPU-only (multi-threaded OpenMP)
+and runs everywhere. The GPU path is a no-op at runtime on a CPU build, so a
+single codebase covers both.
+
+#### Windows
 
 Requires CUDA Toolkit 13+ and Ninja:
 
@@ -185,6 +484,42 @@ Or build the release installer with GPU enabled:
 ```powershell
 npx tauri build --features cuda
 ```
+
+#### Linux (Ubuntu / Debian / Arch)
+
+Install the NVIDIA CUDA Toolkit (provides `nvcc`) plus `cmake` and a
+C/C++ compiler. whisper.cpp compiles from source, so these are required.
+
+```bash
+# Ubuntu / Debian
+sudo apt install nvidia-cuda-toolkit cmake build-essential
+# (Alternatively install the official CUDA repo from developer.nvidia.com
+#  for the newest toolkit; the distro package lags but works.)
+
+# Arch
+sudo pacman -S --needed cuda cmake base-devel
+```
+
+Make sure `nvcc` is on `PATH` (the Arch `cuda` package installs it under
+`/opt/cuda/bin`, which may need adding to your shell):
+
+```bash
+export PATH="/opt/cuda/bin:$PATH"   # Arch; skip on Ubuntu/Debian
+nvcc --version                       # sanity check
+```
+
+Then build or run with the `cuda` feature:
+
+```bash
+# Development
+npx tauri dev --features cuda
+
+# Release build
+npx tauri build --features cuda
+```
+
+If `nvcc` uses a newer host GCC than CUDA supports, point it at an older
+compiler with `CUDAHOSTCXX` (e.g. `export CUDAHOSTCXX=g++-13`).
 
 First CUDA build takes ~15 minutes (kernel compilation). Subsequent builds are cached.
 Verify GPU offload via `nvidia-smi` (GPU-Util spikes during transcription)
@@ -268,6 +603,16 @@ The Settings window hides on close instead of being destroyed. Reopen from the s
 ### Model is not detected
 
 Model status refreshes automatically. Ensure the file is in the app data models directory. Both quantized (`ggml-base-q5_1.bin`) and FP16 (`ggml-base.bin`) filenames are searched.
+
+### Microphone list
+
+The picker shows real capture devices with friendly names
+(`Front microphone (Built-in audio)`); raw ALSA outputs, route aliases
+and monitor taps are hidden. Bluetooth headsets are only reachable
+through **Default microphone** — set the headset as the default source
+in your system mixer (e.g. Noctalia volume panel) and keep VoiceFlow on
+Default. If a previously saved device disappears, recording falls back
+to the default input with a warning in the log.
 
 ### Download progress looks stuck
 

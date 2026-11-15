@@ -56,6 +56,30 @@
     overflow: hidden;
   }
 
+  /* ── Recording overlay window ─────────────────────────────────────
+     The overlay is a separate, transparent Tauri window. WebKitGTK on
+     Wayland paints an opaque backdrop unless the DOM itself is fully
+     transparent — that stray backdrop is the "extra rectangle" behind the
+     pill. Force transparency on the whole document tree, and make the
+     surface non-interactive so the overlay can never steal pointer focus
+     from the app you're dictating into (the pill is informational only;
+     nothing in it needs clicking). The pill re-enables its own hover FX
+     via pointer-events below only where needed. */
+  html.overlay-mode,
+  html.overlay-mode body,
+  html.overlay-mode #root {
+    background: transparent !important;
+    background-color: transparent !important;
+  }
+  html.overlay-mode,
+  html.overlay-mode body {
+    /* Never show the grain/canvas layers behind the pill. */
+    color-scheme: normal;
+  }
+  html.overlay-mode #root {
+    pointer-events: none;
+  }
+
   /* Custom scrollbar (light) */
   .custom-scrollbar::-webkit-scrollbar {
     width: 6px;
@@ -149,16 +173,218 @@
     border-radius: 9999px;
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25);
   }
-  /* Recording overlay pill — theme-aware, follows the Settings window. */
-  .glass-overlay-capsule {
-    background: rgba(255, 255, 255, 0.82);
-    backdrop-filter: blur(30px) saturate(180%);
-    -webkit-backdrop-filter: blur(30px) saturate(180%);
-    border: 1px solid var(--border-subtle);
-    border-radius: 9999px;
-    box-shadow:
-      0 12px 40px rgba(0, 0, 0, 0.12),
-      0 0 0 1px rgba(0, 122, 255, 0.04) inset;
+  /* ── Recording overlay HUD ────────────────────────────────────────
+     The overlay is its own small window, so the capsule fills the window
+     edge to edge. Keeping it opaque (no backdrop-filter, no large
+     box-shadow) is intentional: WebKitGTK on Wayland does not reliably
+     composite per-pixel alpha, and any translucent/outer-shadow area
+     showed up as an opaque rectangle behind the pill. One fixed dark
+     palette also means the overlay looks identical across light/dark
+     themes, floating over arbitrary content. */
+  .ov-root {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    user-select: none;
+    pointer-events: none;
+  }
+  .ov-pill {
+    width: 100%;
+    height: 100%;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    padding: 0 16px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #1d1d22 0%, #151518 100%);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    color: #f2f2f7;
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    font-weight: 550;
+    letter-spacing: 0.01em;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .ov-pill[data-state="done"] {
+    border-color: rgba(48, 209, 88, 0.28);
+  }
+  .ov-pill[data-state="error"] {
+    border-color: rgba(255, 69, 58, 0.32);
+  }
+
+  .ov-dot {
+    position: relative;
+    flex: 0 0 auto;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #ff453a;
+    box-shadow: 0 0 10px rgba(255, 69, 58, 0.55);
+  }
+  .ov-dot::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 69, 58, 0.55);
+    animation: ov-pulse 1.6s ease-out infinite;
+  }
+  .ov-stop {
+    flex: 0 0 auto;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: rgba(255, 69, 58, 0.16);
+    color: #ff453a;
+    animation: ov-breathe 1.4s ease-in-out infinite;
+  }
+  .ov-timer {
+    flex: 0 0 auto;
+    min-width: 40px;
+    text-align: center;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: #f5f5f7;
+  }
+  .ov-divider {
+    flex: 0 0 auto;
+    width: 1px;
+    height: 14px;
+    background: rgba(255, 255, 255, 0.12);
+  }
+  .ov-wave {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 2.5px;
+    width: 36px;
+    height: 18px;
+  }
+  .ov-wave-bar {
+    flex: 1 1 0;
+    min-height: 2px;
+    border-radius: 999px;
+    background: #0a84ff;
+    box-shadow: 0 0 6px rgba(10, 132, 255, 0.35);
+    transition: height 90ms linear;
+  }
+  .ov-mic {
+    flex: 0 0 auto;
+    color: rgba(242, 242, 247, 0.45);
+  }
+  .ov-app-icon {
+    flex: 0 0 auto;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+  }
+  .ov-label {
+    font-size: 12.5px;
+    font-weight: 550;
+    letter-spacing: 0.02em;
+    color: #f2f2f7;
+  }
+  .ov-toggle-hint {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: rgba(242, 242, 247, 0.5);
+  }
+  .ov-spinner {
+    flex: 0 0 auto;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    border: 2px solid rgba(10, 132, 255, 0.25);
+    border-top-color: #0a84ff;
+    animation: ov-spin 0.8s linear infinite;
+  }
+  .ov-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .ov-dots > span {
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: #8e8e93;
+    animation: ov-blink 1.2s ease-in-out infinite;
+  }
+  .ov-success-icon {
+    flex: 0 0 auto;
+    color: #30d158;
+  }
+  .ov-done-text {
+    color: #f2f2f7;
+    font-size: 12.5px;
+    font-weight: 550;
+  }
+  .ov-sep {
+    margin: 0 6px;
+    color: rgba(242, 242, 247, 0.3);
+  }
+  .ov-error-icon {
+    flex: 0 0 auto;
+    color: #ff453a;
+  }
+  .ov-error-text {
+    max-width: 162px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: #ff6961;
+    font-size: 12px;
+    font-weight: 550;
+  }
+
+  @keyframes ov-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @keyframes ov-pulse {
+    0% {
+      transform: scale(0.75);
+      opacity: 0.7;
+    }
+    70%,
+    100% {
+      transform: scale(1.7);
+      opacity: 0;
+    }
+  }
+  @keyframes ov-breathe {
+    0%,
+    100% {
+      transform: scale(1);
+    }
+    50% {
+      transform: scale(1.08);
+    }
+  }
+  @keyframes ov-blink {
+    0%,
+    100% {
+      opacity: 0.25;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ov-pill * {
+      animation: none !important;
+    }
   }
   .glass-toast {
     background: rgba(255, 255, 255, 0.82);
@@ -323,14 +549,6 @@
     border: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
   }
-  [data-theme="dark"] .glass-overlay-capsule {
-    background: rgba(30, 30, 34, 0.88);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow:
-      0 12px 40px rgba(0, 0, 0, 0.4),
-      0 0 0 1px rgba(10, 132, 255, 0.06) inset;
-  }
-
   [data-theme="dark"] .custom-scrollbar::-webkit-scrollbar-thumb {
     background: rgba(255, 255, 255, 0.12);
   }
@@ -402,14 +620,6 @@
       border: 1px solid rgba(255, 255, 255, 0.08);
       box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
     }
-    [data-theme="system"] .glass-overlay-capsule {
-      background: rgba(30, 30, 34, 0.88);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      box-shadow:
-        0 12px 40px rgba(0, 0, 0, 0.4),
-        0 0 0 1px rgba(10, 132, 255, 0.06) inset;
-    }
-
     [data-theme="system"] .custom-scrollbar::-webkit-scrollbar-thumb {
       background: rgba(255, 255, 255, 0.12);
     }

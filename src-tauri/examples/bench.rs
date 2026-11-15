@@ -11,7 +11,7 @@
 //! ```
 //!
 //! Args: `bench [model|path] [seconds] [iters] [--wav <file>]`
-//!   - model: `tiny`, `base`, `small` (resolves the Q5_1 file like the app
+//!   - model: `tiny`, `base`, `small` (resolves the `Q5_1` file like the app
 //!     does) or an explicit path to a `.bin` model file.
 //!   - seconds: synthetic audio length (default 4). Ignored with `--wav`.
 //!   - iters: timed runs after 1 warmup run (default 10, max 50).
@@ -36,7 +36,7 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
-/// Resolve a model name exactly like the app: Q5_1 first, FP16 fallback.
+/// Resolve a model name exactly like the app: `Q5_1` first, FP16 fallback.
 fn resolve_model(arg: &str) -> Result<PathBuf, String> {
     let direct = PathBuf::from(arg);
     if direct.is_file() {
@@ -65,6 +65,21 @@ fn resolve_model(arg: &str) -> Result<PathBuf, String> {
                     .join("models")
                     .join(&filename),
             );
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let data_home = std::env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))
+                });
+            if let Some(base) = data_home {
+                candidates.push(
+                    base.join("com.voiceflow.app")
+                        .join("models")
+                        .join(&filename),
+                );
+            }
         }
         if let Ok(cwd) = std::env::current_dir() {
             candidates.push(cwd.join("models").join(&filename));
@@ -97,8 +112,8 @@ fn synth_audio(seconds: f32) -> Vec<f32> {
     let mut seed: u64 = 0x243F_6A88_85A3_08D3;
     let mut rand = || {
         seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
         ((seed >> 33) as f32) / (u32::MAX as f32) - 0.5
     };
     for i in 0..n {
@@ -125,7 +140,7 @@ fn load_wav(path: &str) -> Result<(Vec<f32>, u32), String> {
     let mut mono: Vec<f32> = Vec::new();
     let mut frame: Vec<f32> = Vec::with_capacity(channels);
     for sample in reader.samples::<i16>() {
-        let v = sample.map_err(|e| format!("WAV read error: {e}"))? as f32 / 32768.0;
+        let v = f32::from(sample.map_err(|e| format!("WAV read error: {e}"))?) / 32768.0;
         frame.push(v);
         if frame.len() == channels {
             mono.push(frame.iter().sum::<f32>() / channels as f32);
@@ -176,7 +191,7 @@ fn main() -> Result<(), String> {
             s.parse::<f32>().map_err(|_| format!("invalid seconds: {s}"))
         })
         .and_then(|v| {
-            if v >= 0.0 && v <= MAX_SECONDS {
+            if (0.0..=MAX_SECONDS).contains(&v) {
                 Ok(v)
             } else {
                 Err(format!("seconds must be 0–{MAX_SECONDS}"))
@@ -206,14 +221,16 @@ fn main() -> Result<(), String> {
     let audio_secs_nominal = samples.len() as f64 / f64::from(sample_rate);
 
     let ctx = whisper_rs::WhisperContext::new_with_params(
-        &model_path.to_string_lossy(),
+        &model_path,
         whisper_context_params(),
     )
     .map_err(|e| format!("failed to load model: {e}"))?;
 
+    // `std::num::NonZero::get` as a function path needs Rust 1.79; the crate
+    // supports 1.75, so keep the closure.
+    #[allow(clippy::redundant_closure_for_method_calls)]
     let threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(0);
+        .map_or(0, |n| n.get());
     println!("model    : {}", model_path.display());
     println!("audio    : {audio_secs_nominal:.2}s @ {sample_rate} Hz ({} samples)", samples.len());
     println!("build    : gpu={} threads={threads}", cfg!(feature = "cuda"));

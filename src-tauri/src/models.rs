@@ -42,14 +42,14 @@ const RETRY_DELAY_SECS: u64 = 3;
 /// as corrupted/truncated, even if the expected size is unknown.
 const MIN_MODEL_FILE_BYTES: u64 = 1024 * 1024;
 
-/// Preferred quantized filename (Q5_1 = fast CPU inference, minimal quality loss).
+/// Preferred quantized filename (`Q5_1` = fast CPU inference, minimal quality loss).
 pub fn model_filename_quantized(model_size: &str) -> String {
-    format!("ggml-{}-q5_1.bin", model_size)
+    format!("ggml-{model_size}-q5_1.bin")
 }
 
 /// Legacy full-precision filename.
 pub fn model_filename_fp16(model_size: &str) -> String {
-    format!("ggml-{}.bin", model_size)
+    format!("ggml-{model_size}.bin")
 }
 
 /// Returns the quantized filename as default download target.
@@ -75,8 +75,8 @@ pub fn expected_model_size(model_size: &str) -> Option<u64> {
     }
 }
 
-/// Known-good SHA-256 checksums for Q5_1 quantized models.
-/// These are verified against the HuggingFace hosted files.
+/// Known-good SHA-256 checksums for `Q5_1` quantized models.
+/// These are verified against the `HuggingFace` hosted files.
 /// If a checksum is None, verification is skipped (defensive for new models).
 pub fn expected_sha256(model_size: &str) -> Option<&'static str> {
     match model_size {
@@ -111,7 +111,7 @@ fn is_valid_model_file(path: &PathBuf) -> bool {
 }
 
 /// Search several well-known locations for the model file.
-/// Prefers quantized (q5_1) models, falls back to FP16 if already downloaded.
+/// Prefers quantized (`q5_1`) models, falls back to FP16 if already downloaded.
 /// Validates that found files meet minimum size requirements.
 pub fn find_model(app: &AppHandle, model_size: &str) -> Option<PathBuf> {
     if !SUPPORTED_MODEL_SIZES.contains(&model_size) {
@@ -136,7 +136,7 @@ pub fn find_model(app: &AppHandle, model_size: &str) -> Option<PathBuf> {
             }
             v
         };
-        if let Some(found) = candidates.into_iter().find(|p| is_valid_model_file(p)) {
+        if let Some(found) = candidates.into_iter().find(is_valid_model_file) {
             return Some(found);
         }
     }
@@ -146,11 +146,11 @@ pub fn find_model(app: &AppHandle, model_size: &str) -> Option<PathBuf> {
 
 /// Compute SHA-256 checksum of a file.
 fn compute_sha256(path: &PathBuf) -> Result<String, String> {
-    let mut file = fs::File::open(path).map_err(|e| format!("Failed to open file for checksum: {}", e))?;
+    let mut file = fs::File::open(path).map_err(|e| format!("Failed to open file for checksum: {e}"))?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 65536];
+    let mut buf = vec![0u8; 65536];
     loop {
-        let n = file.read(&mut buf).map_err(|e| format!("Read error during checksum: {}", e))?;
+        let n = file.read(&mut buf).map_err(|e| format!("Read error during checksum: {e}"))?;
         if n == 0 {
             break;
         }
@@ -186,7 +186,7 @@ fn download_once(
         .get(url)
         .set("User-Agent", "VoiceFlow/1.0")
         .call()
-        .map_err(|e| format!("Download request failed for {}: {}", url, e))?;
+        .map_err(|e| format!("Download request failed for {url}: {e}"))?;
     tracing::info!("download_model: HTTP response received for {}", model_size);
 
     let total_size: u64 = response
@@ -197,12 +197,12 @@ fn download_once(
 
     let mut reader = response.into_reader();
     let mut file =
-        fs::File::create(temp_path).map_err(|e| format!("Failed to create temp file: {}", e))?;
+        fs::File::create(temp_path).map_err(|e| format!("Failed to create temp file: {e}"))?;
 
     let mut downloaded: u64 = 0;
     let mut last_pct: u8 = 0;
     let mut last_reported_mb: u64 = 0;
-    let mut buf = [0u8; 65536];
+    let mut buf = vec![0u8; 65536];
 
     loop {
         if DOWNLOAD_CANCEL.load(Ordering::SeqCst) {
@@ -217,12 +217,12 @@ fn download_once(
         }
         let n = reader
             .read(&mut buf)
-            .map_err(|e| format!("Read error: {}", e))?;
+            .map_err(|e| format!("Read error: {e}"))?;
         if n == 0 {
             break;
         }
         file.write_all(&buf[..n])
-            .map_err(|e| format!("Write error: {}", e))?;
+            .map_err(|e| format!("Write error: {e}"))?;
         downloaded += n as u64;
 
         let pct = if total_size > 0 {
@@ -250,20 +250,20 @@ fn download_once(
 
     // Sync to disk before returning to ensure data is flushed.
     file.sync_all()
-        .map_err(|e| format!("Failed to sync file to disk: {}", e))?;
+        .map_err(|e| format!("Failed to sync file to disk: {e}"))?;
     drop(file);
 
     Ok(downloaded)
 }
 
 /// Download a whisper model, emitting progress events to the frontend.
-/// Retries up to MAX_DOWNLOAD_RETRIES times on transient network failures.
+/// Retries up to `MAX_DOWNLOAD_RETRIES` times on transient network failures.
 pub fn download_model(app: &AppHandle, model_size: &str) -> Result<PathBuf, String> {
     tracing::info!("download_model called for {}", model_size);
     validate_model_size(model_size)?;
 
     {
-        let mut guard = DOWNLOADING.lock().map_err(|e| format!("Download lock error: {}", e))?;
+        let mut guard = DOWNLOADING.lock().map_err(|e| format!("Download lock error: {e}"))?;
         if guard.is_some() {
             tracing::warn!("download_model rejected: another download in progress ({:?})", guard);
             return Err("Another download is already in progress".to_string());
@@ -280,14 +280,14 @@ pub fn download_model(app: &AppHandle, model_size: &str) -> Result<PathBuf, Stri
     let dest_dir = models_dir(app);
 
     fs::create_dir_all(&dest_dir)
-        .map_err(|e| format!("Failed to create models dir: {}", e))?;
+        .map_err(|e| format!("Failed to create models dir: {e}"))?;
 
     let dest_path = dest_dir.join(&filename);
-    let temp_path = dest_dir.join(format!("{}.downloading", filename));
+    let temp_path = dest_dir.join(format!("{filename}.downloading"));
 
     if dest_path.exists() {
         if is_valid_model_file(&dest_path) {
-            let size = fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
+            let size = fs::metadata(&dest_path).map_or(0, |m| m.len());
             tracing::info!("download_model: {} already exists and is valid ({} bytes), skipping", model_size, size);
             app.emit(
                 "model-download-complete",
@@ -358,19 +358,16 @@ pub fn download_model(app: &AppHandle, model_size: &str) -> Result<PathBuf, Stri
             Ok(downloaded) => {
                 // Rename temp to final.
                 fs::rename(&temp_path, &dest_path)
-                    .map_err(|e| format!("Failed to finalise download: {}", e))?;
+                    .map_err(|e| format!("Failed to finalise download: {e}"))?;
 
                 // Verify downloaded file size is within a reasonable tolerance.
                 if expected_size > 0 {
-                    let actual_size = fs::metadata(&dest_path)
-                        .map(|m| m.len())
-                        .unwrap_or(0);
+                    let actual_size = fs::metadata(&dest_path).map_or(0, |m| m.len());
                     let tolerance = expected_size / 20; // 5% tolerance
                     if actual_size < expected_size - tolerance || actual_size > expected_size + tolerance {
                         let _ = fs::remove_file(&dest_path);
                         return Err(format!(
-                            "Downloaded file size mismatch: expected ~{} bytes, got {} bytes. The file may be corrupt.",
-                            expected_size, actual_size
+                            "Downloaded file size mismatch: expected ~{expected_size} bytes, got {actual_size} bytes. The file may be corrupt."
                         ));
                     }
                 }
@@ -467,8 +464,7 @@ pub fn download_model(app: &AppHandle, model_size: &str) -> Result<PathBuf, Stri
     // All retries exhausted.
     let _ = fs::remove_file(&temp_path);
     let error_msg = format!(
-        "Download failed after {} attempts. Last error: {}",
-        MAX_DOWNLOAD_RETRIES, last_error
+        "Download failed after {MAX_DOWNLOAD_RETRIES} attempts. Last error: {last_error}"
     );
     tracing::error!("download_model: {} — {}", model_size, error_msg);
     app.emit(

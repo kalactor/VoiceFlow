@@ -7,11 +7,22 @@ mod dictionary;
 mod history;
 mod injector;
 mod logging;
+mod mics;
 mod models;
+pub mod platform;
+#[cfg(target_os = "linux")]
+mod portal;
 mod tray;
 
 // ── Global recording guard ──────────────────────────────────────────
 static IS_RECORDING: AtomicBool = AtomicBool::new(false);
+/// Ignore duplicate Activated signals that arrive within this window.
+/// The portal may re-emit Activated on auto-repeat or on transient
+/// D-Bus duplicates; without this a healthy hold-mode press can be
+/// cut short immediately as `start → (duplicate Activated while
+/// already recording) → toggle-stop` or `__STOPPED_EARLY__`.
+static LAST_ACTIVATED: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
 
 // ── Settings serialization ─────────────────────────────────────────
 // Serializes the entire set_settings operation (unregister → register → save)
@@ -23,6 +34,9 @@ static SETTINGS_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 // When idle we move it off-screen; this avoids WebView2 render bugs
 // triggered by repeated create/destroy cycles.
 static OVERLAY_LABEL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// Set once the overlay `WebView` has mounted and registered its event
+/// listeners. Recording waits for this before revealing the window.
+static OVERLAY_READY: AtomicBool = AtomicBool::new(false);
 
 /// Compact overlay dimensions (logical pixels). The width leaves headroom
 /// around the 44px pill so larger layouts (e.g. with the app icon enabled)
@@ -101,7 +115,7 @@ fn is_logical_point_visible(app: &tauri::AppHandle, x: f64, y: f64) -> bool {
 fn handle_overlay_moved(
     app: &tauri::AppHandle,
     window: &tauri::Window,
-    pos: &tauri::PhysicalPosition<i32>,
+    pos: tauri::PhysicalPosition<i32>,
 ) {
     if let Ok(guard) = LAST_PROGRAMMATIC_MOVE.lock() {
         if let Some(t) = *guard {
@@ -178,18 +192,19 @@ const MAX_RECORDING_SECONDS: u32 = 1800;
 const OVERLAY_HIDE_DELAY_MS: u64 = 1200;
 /// How long to keep the overlay visible when showing a recording error (ms).
 const OVERLAY_ERROR_DELAY_MS: u64 = 1800;
+/// Languages accepted by whisper.cpp (`auto` plus its supported codes).
+const VALID_LANGUAGES: &[&str] = &[
+    "auto", "en", "hi", "es", "fr", "de", "ja", "zh", "ar", "bg", "ca", "cs", "da", "nl", "fi",
+    "el", "he", "hr", "hu", "id", "it", "ko", "ms", "nb", "pl", "pt", "ro", "ru", "sk", "sl", "sv",
+    "th", "tr", "uk", "ur", "vi", "cy",
+];
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum RecordingMode {
+    #[default]
     Hold,
     Toggle,
-}
-
-impl Default for RecordingMode {
-    fn default() -> Self {
-        RecordingMode::Hold
-    }
 }
 
 fn default_true() -> bool {
@@ -204,6 +219,10 @@ pub struct AppSettings {
     language: String,
     auto_paste: bool,
     copy_only: bool,
+    /// Paste keypress backend: auto / wtype / dotool / ydotool / clipboard.
+    /// `auto` picks the chain from the detected session (Phase 1 Wayland);
+    /// `clipboard` behaves like `copy_only` for that run.
+    paste_backend: String,
     hotkey: String,
     max_recording_seconds: u32,
     microphone_id: String,
@@ -236,9 +255,10 @@ impl Default for AppSettings {
             language: "en".to_string(),
             auto_paste: true,
             copy_only: false,
+            paste_backend: "auto".to_string(),
             hotkey: DEFAULT_HOTKEY.to_string(),
             max_recording_seconds: 120,
-            microphone_id: "".to_string(),
+            microphone_id: String::new(),
             auto_start: false,
             theme: "system".to_string(),
             recording_mode: RecordingMode::Hold,
@@ -262,6 +282,12 @@ fn migrate_settings(mut settings: AppSettings) -> AppSettings {
         .clamp(MIN_RECORDING_SECONDS, MAX_RECORDING_SECONDS);
     if settings.theme.trim().is_empty() {
         settings.theme = "system".to_string();
+    }
+    // Pre-paste_backend settings files lack the field (serde default "").
+    if settings.paste_backend.trim().is_empty()
+        || !injector::PASTE_BACKENDS.contains(&settings.paste_backend.as_str())
+    {
+        settings.paste_backend = "auto".to_string();
     }
     // Ensure recording_mode is a valid value
     match settings.recording_mode {
@@ -317,17 +343,17 @@ fn save_settings(app: &tauri::AppHandle, settings: &AppSettings) -> Result<(), S
     let path = settings_path(app).ok_or("Could not resolve settings path")?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create settings directory: {}", e))?;
+            .map_err(|e| format!("Failed to create settings directory: {e}"))?;
     }
     let contents = serde_json::to_string_pretty(settings)
-        .map_err(|e| format!("Failed to serialize settings: {}", e))?;
-    std::fs::write(path, contents).map_err(|e| format!("Failed to save settings: {}", e))
+        .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+    std::fs::write(path, contents).map_err(|e| format!("Failed to save settings: {e}"))
 }
 
 // ── Tauri commands ──────────────────────────────────────────────────
 #[tauri::command]
 fn get_settings(state: tauri::State<std::sync::Mutex<AppSettings>>) -> AppSettings {
-    state.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
 }
 
 #[tauri::command]
@@ -338,7 +364,7 @@ fn set_settings(
 ) -> Result<(), String> {
     // Serialize the entire operation to prevent phantom shortcut handlers
     // when two concurrent set_settings calls race.
-    let _guard = SETTINGS_GUARD.lock().unwrap_or_else(|p| p.into_inner());
+    let _guard = SETTINGS_GUARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     if !models::SUPPORTED_MODEL_SIZES.contains(&settings.model_size.as_str()) {
         return Err(format!(
@@ -348,18 +374,18 @@ fn set_settings(
         ));
     }
     // Validate language code to prevent panics in whisper_rs.
-    const VALID_LANGUAGES: &[&str] = &[
-        "auto", "en", "hi", "es", "fr", "de", "ja", "zh",
-        "ar", "bg", "ca", "cs", "da", "nl", "fi", "el",
-        "he", "hr", "hu", "id", "it", "ko", "ms", "nb",
-        "pl", "pt", "ro", "ru", "sk", "sl", "sv", "th",
-        "tr", "uk", "ur", "vi", "cy",
-    ];
     if !VALID_LANGUAGES.contains(&settings.language.as_str()) {
         return Err(format!(
             "Unsupported language '{}'. Supported: {}",
             settings.language,
             VALID_LANGUAGES.join(", ")
+        ));
+    }
+    if !injector::PASTE_BACKENDS.contains(&settings.paste_backend.as_str()) {
+        return Err(format!(
+            "Unsupported paste method '{}'. Supported: {}",
+            settings.paste_backend,
+            injector::PASTE_BACKENDS.join(", ")
         ));
     }
     let mut settings = migrate_settings(settings);
@@ -369,12 +395,18 @@ fn set_settings(
         settings.auto_paste = false;
     }
     let (old_hotkey, old_auto_start, old_mode) = {
-        let s = state.lock().unwrap_or_else(|p| p.into_inner());
+        let s = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         (s.hotkey.clone(), s.auto_start, s.recording_mode.clone())
     };
     if old_hotkey != settings.hotkey || old_mode != settings.recording_mode {
+        // Portal path: rebind asynchronously — the D-Bus round-trip may
+        // show a consent dialog and must not block the settings save.
+        #[cfg(all(desktop, target_os = "linux"))]
+        if platform::uses_portal_shortcuts() {
+            portal::spawn_bind(&app, settings.hotkey.clone());
+        }
         #[cfg(desktop)]
-        {
+        if !platform::uses_portal_shortcuts() {
             if !old_hotkey.trim().is_empty() {
                 let _ = unregister_recording_shortcut(&app, &old_hotkey);
             }
@@ -405,7 +437,7 @@ fn set_settings(
         }
     }
     save_settings(&app, &settings)?;
-    *state.lock().unwrap_or_else(|p| p.into_inner()) = settings;
+    *state.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = settings;
     Ok(())
 }
 
@@ -456,6 +488,12 @@ fn get_model_status(app: tauri::AppHandle) -> Vec<ModelStatus> {
 #[allow(non_snake_case)]
 fn download_model(app: tauri::AppHandle, modelSize: String) -> Result<(), String> {
     let model_size = modelSize;
+    if !models::SUPPORTED_MODEL_SIZES.contains(&model_size.as_str()) {
+        return Err(format!(
+            "Unsupported model size '{model_size}'. Supported: {}",
+            models::SUPPORTED_MODEL_SIZES.join(", ")
+        ));
+    }
     tracing::info!("download_model command invoked for {}", model_size);
 
     // Validate and acquire the download lock synchronously so we can
@@ -524,23 +562,22 @@ fn preload_model(
     state: tauri::State<std::sync::Mutex<AppSettings>>,
     ctx_state: tauri::State<std::sync::Mutex<Option<ModelCache>>>,
 ) -> Result<String, String> {
-    let settings = state.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let settings = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
     let model_path = models::find_model(&app, &settings.model_size)
         .ok_or_else(|| format!("Model '{}' not found. Download it first.", settings.model_size))?;
 
-    let mut cache = match ctx_state.try_lock() {
-        Ok(guard) => guard,
-        Err(_) => return Err("Cannot preload model while a transcription is in progress".to_string()),
+    let Ok(mut cache) = ctx_state.try_lock() else {
+        return Err("Cannot preload model while a transcription is in progress".to_string());
     };
-    let already = cache.as_ref().map_or(false, |c| c.model_path == model_path);
+    let already = cache.as_ref().is_some_and(|c| c.model_path == model_path);
     if already {
         return Ok("Model already loaded".to_string());
     }
 
     let ctx = whisper_rs::WhisperContext::new_with_params(
-        &model_path.to_string_lossy(),
+        &model_path,
         whisper_context_params(),
-    ).map_err(|e| format!("Failed to load model: {}", e))?;
+    ).map_err(|e| format!("Failed to load model: {e}"))?;
 
     *cache = Some(ModelCache { model_path, ctx });
     Ok("Model preloaded successfully".to_string())
@@ -578,12 +615,19 @@ fn position_overlay(app: &tauri::AppHandle, overlay: &tauri::WebviewWindow) {
     };
     let sf = monitor.scale_factor();
     let phys = monitor.size();
-    let lw = phys.width as f64 / sf;
-    let lh = phys.height as f64 / sf;
+    let lw = f64::from(phys.width) / sf;
+    let lh = f64::from(phys.height) / sf;
     let x = ((lw - OVERLAY_W) / 2.0).max(0.0);
     let y = (lh - OVERLAY_H - 48.0).max(0.0);
     tracing::info!(x, y, lw, lh, sf, "overlay: positioning at ({}, {})", x, y);
     set_overlay_position(overlay, x, y);
+}
+
+/// The overlay `WebView` calls this after it has registered its event
+/// listeners. Recording waits for it before revealing the window.
+#[tauri::command]
+fn overlay_ready() {
+    OVERLAY_READY.store(true, Ordering::SeqCst);
 }
 
 /// Create the persistent overlay window (or return the existing one).
@@ -613,18 +657,26 @@ fn get_or_create_overlay(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow,
     .skip_taskbar(true)
     .shadow(false)
     .focused(false)
+    .focusable(false)
     .visible(false)
     // Fully transparent background (RGBA with alpha=0) so the WebView2
     // controller doesn't paint an opaque rectangle behind the content.
     .background_color(tauri::window::Color(0, 0, 0, 0))
     .build()
-    .map_err(|e| format!("Failed to create overlay: {}", e))?;
+    .map_err(|e| format!("Failed to create overlay: {e}"))?;
 
-    tracing::info!("overlay: window created, parking off-screen then showing");
-    // Park off-screen before showing so the user never sees a creation flash.
-    set_overlay_position(&win, OVERLAY_PARK_X, OVERLAY_PARK_Y);
-    if let Err(e) = win.show() {
-        tracing::error!("overlay: failed to show after creation: {}", e);
+    tracing::info!("overlay: window created");
+    if platform::overlay_uses_show_hide() {
+        // Wayland: keep hidden until the first recording (parking is a
+        // no-op there, so showing now would leave a stray pill at the
+        // compositor's default position). React primes while hidden.
+        tracing::debug!("overlay: staying hidden until first recording (Wayland)");
+    } else {
+        // Park off-screen before showing so the user never sees a creation flash.
+        set_overlay_position(&win, OVERLAY_PARK_X, OVERLAY_PARK_Y);
+        if let Err(e) = win.show() {
+            tracing::error!("overlay: failed to show after creation: {}", e);
+        }
     }
     force_overlay_topmost(&win);
 
@@ -636,10 +688,24 @@ fn get_or_create_overlay(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow,
 }
 
 /// Move the overlay far off-screen (instead of hiding) to avoid the
-/// WebView2 compositor bug triggered by hide/show cycles.
+/// `WebView2` compositor bug triggered by hide/show cycles.
 fn move_overlay_offscreen(overlay: &tauri::WebviewWindow) {
     tracing::debug!("overlay: moving off-screen");
     set_overlay_position(overlay, OVERLAY_PARK_X, OVERLAY_PARK_Y);
+}
+
+/// Hide the overlay when idle. Off-screen parking where programmatic
+/// moves work; plain `hide()` on Wayland, where `set_position` is a
+/// no-op (Tauri #14913) and parking would leave the pill visible forever.
+fn hide_overlay(overlay: &tauri::WebviewWindow) {
+    if platform::overlay_uses_show_hide() {
+        tracing::debug!("overlay: hiding (Wayland)");
+        if let Err(e) = overlay.hide() {
+            tracing::warn!("overlay: failed to hide: {}", e);
+        }
+    } else {
+        move_overlay_offscreen(overlay);
+    }
 }
 
 /// Force the overlay to be topmost on Windows using the raw SetWindowPos API.
@@ -713,37 +779,35 @@ fn get_microphones() -> Result<Vec<MicrophoneInfo>, String> {
     let host = cpal::default_host();
     let devices = host
         .input_devices()
-        .map_err(|e| format!("Failed to enumerate microphones: {}", e))?;
+        .map_err(|e| format!("Failed to enumerate microphones: {e}"))?;
 
-    let mut mics = Vec::new();
-    for device in devices {
-        if let Ok(name) = device.name() {
-            mics.push(MicrophoneInfo {
-                id: name.clone(),
-                name,
-            });
-        }
-    }
-    // Sort alphabetically for a stable list
-    mics.sort_by(|a, b| a.name.cmp(&b.name));
+    // Collect the raw cpal names, then curate them (hide output paths/route
+    // aliases, friendly-name real inputs, and — critically — fall back to
+    // the sound-server routes so the list is never empty when inputs exist).
+    // The `id` stays the RAW cpal name so recording can match it back.
+    let raw_names: Vec<String> = devices.filter_map(|d| d.name().ok()).collect();
+    let mics = mics::curate_devices(raw_names)
+        .into_iter()
+        .map(|m| MicrophoneInfo {
+            id: m.id,
+            name: m.name,
+        })
+        .collect();
     Ok(mics)
 }
 
 fn do_recording(app: tauri::AppHandle) {
     // Toggle mode: if already recording, stop instead of starting a new one.
     // Check happens INSIDE the guard failure path to avoid TOCTOU race.
-    let _guard = match RecordingGuard::acquire() {
-        Some(g) => g,
-        None => {
-            // Already recording — check if we should toggle-stop
-            let state = app.state::<std::sync::Mutex<AppSettings>>();
-            let settings = state.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            if settings.recording_mode == RecordingMode::Toggle {
-                tracing::info!("toggle mode: stopping recording");
-                audio::request_stop_recording();
-            }
-            return;
+    let Some(guard) = RecordingGuard::acquire() else {
+        // Already recording — check if we should toggle-stop
+        let state = app.state::<std::sync::Mutex<AppSettings>>();
+        let settings = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if settings.recording_mode == RecordingMode::Toggle {
+            tracing::info!("toggle mode: stopping recording");
+            audio::request_stop_recording();
         }
+        return;
     };
     tracing::info!("do_recording: starting");
 
@@ -758,7 +822,7 @@ fn do_recording(app: tauri::AppHandle) {
 
     let app_clone = app.clone();
     std::thread::spawn(move || {
-        let _guard = _guard;
+        let _guard = guard;
 
         // ── Get or create the persistent overlay window ───────────────
         let overlay = match get_or_create_overlay(&app_clone) {
@@ -771,11 +835,14 @@ fn do_recording(app: tauri::AppHandle) {
 
         // Ensure overlay is off-screen while we prime the React state.
         // This prevents a flash of stale content from the previous recording.
-        set_overlay_position(&overlay, OVERLAY_PARK_X, OVERLAY_PARK_Y);
+        // (Wayland: already hidden — parking is a no-op there, so skip it.)
+        if !platform::overlay_uses_show_hide() {
+            set_overlay_position(&overlay, OVERLAY_PARK_X, OVERLAY_PARK_Y);
+        }
 
         // ── Resolve settings up front (needed for recording cap and event payload) ──
         let state = app_clone.state::<std::sync::Mutex<AppSettings>>();
-        let settings = state.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let settings = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
 
         // Emit recording-started BEFORE showing the window so React transitions
         // to the "recording" state while the overlay is still invisible.
@@ -801,19 +868,37 @@ fn do_recording(app: tauri::AppHandle) {
         app_clone.emit("recording-started", started_payload.clone()).ok();
         let _ = overlay.emit("recording-started", started_payload.clone());
 
-        // Give WebView2 + React time to process the state change.
-        tracing::info!("do_recording: waiting 200ms for overlay React to mount");
-        std::thread::sleep(std::time::Duration::from_millis(200));
-
-        // Re-emit in case the first emission was before React registered its listener.
+        // Wait for the preloaded overlay to have mounted. This is normally
+        // already true; on a cold start it gets a bounded grace period.
+        let wait_start = std::time::Instant::now();
+        while !OVERLAY_READY.load(Ordering::SeqCst)
+            && wait_start.elapsed() < std::time::Duration::from_millis(1500)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        // Re-emit now that the listener exists, then give the WebView one
+        // short paint window before the compositor maps the surface. This
+        // avoids the first visible frame being the previous (or empty) state.
         app_clone.emit("recording-started", started_payload.clone()).ok();
         let _ = overlay.emit("recording-started", started_payload.clone());
+        std::thread::sleep(std::time::Duration::from_millis(60));
 
-        // Now that React is in the correct state, move the overlay on-screen.
-        tracing::info!("do_recording: positioning overlay on-screen");
-        position_overlay(&app_clone, &overlay);
+        // Now that React is in the correct state, bring the overlay on-screen:
+        // programmatic position where that works, compositor placement
+        // (Hyprland pin rules) on Wayland.
+        if platform::overlay_uses_show_hide() {
+            tracing::info!("do_recording: showing overlay (Wayland, compositor-placed)");
+        } else {
+            tracing::info!("do_recording: positioning overlay on-screen");
+            position_overlay(&app_clone, &overlay);
+        }
         if let Err(e) = overlay.show() {
             tracing::error!("overlay: failed to show: {}", e);
+        }
+        if platform::is_linux_wayland() {
+            if let Some(w) = app_clone.get_webview_window("voiceflow-overlay") {
+                let _ = w.set_focusable(false);
+            }
         }
         if let Err(e) = overlay.set_skip_taskbar(true) {
             tracing::warn!("overlay: failed to set skip-taskbar: {}", e);
@@ -835,7 +920,7 @@ fn do_recording(app: tauri::AppHandle) {
                     // User released key before recording started (quick tap).
                     // Park off-screen after a brief moment so it doesn't flash.
                     std::thread::sleep(std::time::Duration::from_millis(200));
-                    move_overlay_offscreen(&overlay);
+                    hide_overlay(&overlay);
                     tray::set_state(&app_clone, tray::TrayState::Idle, "");
                     return;
                 }
@@ -844,7 +929,7 @@ fn do_recording(app: tauri::AppHandle) {
                     app_clone.emit("recording-error", e).ok();
                     // Linger so the overlay's error state is perceptible.
                     std::thread::sleep(std::time::Duration::from_millis(OVERLAY_ERROR_DELAY_MS));
-                    move_overlay_offscreen(&overlay);
+                    hide_overlay(&overlay);
                     tray::set_state(&app_clone, tray::TrayState::Idle, "");
                     return;
                 }
@@ -854,31 +939,28 @@ fn do_recording(app: tauri::AppHandle) {
         let _ = overlay.emit("recording-finished", ());
         tray::set_state(&app_clone, tray::TrayState::Transcribing, "");
 
-        let model_path = match models::find_model(&app_clone, &settings.model_size) {
-            Some(p) => p,
-            None => {
-                let msg = format!(
-                    "Model '{}' not found. Please download it from Settings.",
-                    settings.model_size
-                );
-                tray::set_state(&app_clone, tray::TrayState::Error, &msg);
-                app_clone.emit("recording-error", msg).ok();
-                // Linger so the overlay's error state is perceptible.
-                std::thread::sleep(std::time::Duration::from_millis(OVERLAY_ERROR_DELAY_MS));
-                move_overlay_offscreen(&overlay);
-                tray::set_state(&app_clone, tray::TrayState::Idle, "");
-                return;
-            }
+        let Some(model_path) = models::find_model(&app_clone, &settings.model_size) else {
+            let msg = format!(
+                "Model '{}' not found. Please download it from Settings.",
+                settings.model_size
+            );
+            tray::set_state(&app_clone, tray::TrayState::Error, &msg);
+            app_clone.emit("recording-error", msg).ok();
+            // Linger so the overlay's error state is perceptible.
+            std::thread::sleep(std::time::Duration::from_millis(OVERLAY_ERROR_DELAY_MS));
+            hide_overlay(&overlay);
+            tray::set_state(&app_clone, tray::TrayState::Idle, "");
+            return;
         };
 
         // ── Transcribe (cached WhisperContext – reload only when model changes) ──
         let ctx_state = app_clone.state::<std::sync::Mutex<Option<ModelCache>>>();
         let transcription_result: Result<audio::TranscriptionResult, String> = {
-            let mut cache = ctx_state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut cache = ctx_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let needs_reload = cache.as_ref().map_or(true, |c| c.model_path != model_path);
             if needs_reload {
                 match whisper_rs::WhisperContext::new_with_params(
-                    &model_path.to_string_lossy(),
+                    &model_path,
                     whisper_context_params(),
                 ) {
                     Ok(ctx) => {
@@ -890,7 +972,7 @@ fn do_recording(app: tauri::AppHandle) {
                         app_clone.emit("recording-error", msg).ok();
                         // Linger so the overlay's error state is perceptible.
                         std::thread::sleep(std::time::Duration::from_millis(OVERLAY_ERROR_DELAY_MS));
-                        move_overlay_offscreen(&overlay);
+                        hide_overlay(&overlay);
                         tray::set_state(&app_clone, tray::TrayState::Idle, "");
                         return;
                     }
@@ -908,7 +990,7 @@ fn do_recording(app: tauri::AppHandle) {
                 app_clone.emit("recording-error", e).ok();
                 // Linger so the overlay's error state is perceptible.
                 std::thread::sleep(std::time::Duration::from_millis(OVERLAY_ERROR_DELAY_MS));
-                move_overlay_offscreen(&overlay);
+                hide_overlay(&overlay);
                 tray::set_state(&app_clone, tray::TrayState::Idle, "");
                 return;
             }
@@ -920,7 +1002,33 @@ fn do_recording(app: tauri::AppHandle) {
 
         let _ = history::append_entry(&app_clone, &final_text, transcription.duration_seconds);
 
-        injector::inject_text(&final_text, settings.auto_paste, settings.copy_only);
+        // Phase 1 (Wayland): the keypress backend is picked from the detected
+        // session; if every backend fails the transcript stays on the
+        // clipboard and the user is told to paste manually.
+        // Give a previously-focused Wayland client a moment to regain focus
+        // after we hid the overlay — otherwise the synthetic Ctrl+V can land
+        // in the overlay (or nowhere) if the compositor hasn't transferred
+        // keyboard focus yet. Only needed on Wayland; cheap enough otherwise.
+        if platform::is_linux_wayland() {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
+        let session = platform::detect_session();
+        let paste_outcome = injector::inject_text(
+            &final_text,
+            settings.auto_paste,
+            settings.copy_only,
+            &settings.paste_backend,
+            session,
+        );
+        match &paste_outcome {
+            injector::PasteOutcome::Pasted { backend } => {
+                tracing::info!(backend, "pasted via {backend}");
+            }
+            injector::PasteOutcome::ClipboardOnly | injector::PasteOutcome::Degraded { .. } => {}
+            injector::PasteOutcome::NoClipboard(e) => {
+                tracing::warn!("{e}");
+            }
+        }
         let word_count = final_text
             .split_whitespace()
             .filter(|w| !w.is_empty())
@@ -954,36 +1062,110 @@ fn do_recording(app: tauri::AppHandle) {
             }),
         );
 
+        // Paste degradation is surfaced on the overlay error pill (already
+        // built) AFTER transcription-done, so the toast + stats still show
+        // and the pill then flips to the message during the linger below.
+        let paste_notice = match &paste_outcome {
+            injector::PasteOutcome::Degraded { reason } => Some(reason.clone()),
+            injector::PasteOutcome::NoClipboard(e) => Some(e.clone()),
+            injector::PasteOutcome::Pasted { .. } | injector::PasteOutcome::ClipboardOnly => None,
+        };
+        if let Some(notice) = paste_notice {
+            app_clone.emit("recording-error", &notice).ok();
+            let _ = overlay.emit("recording-error", &notice);
+        }
+
         // Keep overlay visible briefly so the transcribing UI + stats are perceptible
         std::thread::sleep(std::time::Duration::from_millis(OVERLAY_HIDE_DELAY_MS));
-        move_overlay_offscreen(&overlay);
+        hide_overlay(&overlay);
         tray::set_state(&app_clone, tray::TrayState::Idle, "");
     });
 }
 
 #[cfg(desktop)]
 fn register_recording_shortcut(app: &tauri::AppHandle, hotkey: &str) -> Result<(), String> {
-    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
     let shortcut: tauri_plugin_global_shortcut::Shortcut = hotkey
         .parse()
-        .map_err(|e| format!("Invalid shortcut '{}': {}", hotkey, e))?;
+        .map_err(|e| format!("Invalid shortcut '{hotkey}': {e}"))?;
     let handle = app.clone();
     let handle_for_release = app.clone();
     app.global_shortcut()
-        .on_shortcut(shortcut, move |_app, _shortcut, event| match event.state {
-            ShortcutState::Pressed => do_recording(handle.clone()),
-            ShortcutState::Released => {
-                // In toggle mode, the user presses the shortcut again to stop —
-                // release events are ignored.
-                let state = handle_for_release.state::<std::sync::Mutex<AppSettings>>();
-                let mode = state.lock().unwrap_or_else(|p| p.into_inner()).recording_mode.clone();
-                if mode == RecordingMode::Hold {
-                    audio::request_stop_recording();
-                }
+        .on_shortcut(shortcut, move |_app, _shortcut, event| {
+            use tauri_plugin_global_shortcut::ShortcutState;
+            match event.state {
+                ShortcutState::Pressed => handle_shortcut_pressed(&handle),
+                ShortcutState::Released => handle_shortcut_released(&handle_for_release),
             }
         })
-        .map_err(|e| format!("Failed to register shortcut '{}': {}", hotkey, e))
+        .map_err(|e| format!("Failed to register shortcut '{hotkey}': {e}"))
+}
+
+/// Shared press path: plugin callback, portal Activated signal and CLI.
+/// A press starts a recording (a toggle-mode second press stops it inside
+/// `do_recording`). On Wayland the portal may emit Activated twice for a
+/// single physical press (auto-repeat / D-Bus duplicate); debounce those so
+/// a healthy hold-mode press isn't cut short as start→duplicate→stop.
+fn handle_shortcut_pressed(app: &tauri::AppHandle) {
+    if platform::is_linux_wayland() {
+        let now = std::time::Instant::now();
+        if let Ok(mut guard) = LAST_ACTIVATED.lock() {
+            if let Some(prev) = *guard {
+                if now.duration_since(prev) < std::time::Duration::from_millis(350) {
+                    tracing::debug!("portal: debounced duplicate Activated");
+                    return;
+                }
+            }
+            *guard = Some(now);
+        }
+    }
+    do_recording(app.clone());
+}
+
+/// Shared release path: hold-mode stops on release, toggle-mode ignores it.
+fn handle_shortcut_released(app: &tauri::AppHandle) {
+    let state = app.state::<std::sync::Mutex<AppSettings>>();
+    let mode = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recording_mode.clone();
+    if mode == RecordingMode::Hold {
+        audio::request_stop_recording();
+    }
+}
+
+/// Compositor-bind toggle (`voiceflow-tauri --toggle-record`): starts when
+/// idle, stops when recording — mode-agnostic, unlike the hotkey path
+/// (which only toggle-stops in Toggle mode).
+fn toggle_recording(app: &tauri::AppHandle) {
+    if IS_RECORDING.load(Ordering::SeqCst) {
+        tracing::info!("CLI: stopping recording");
+        audio::request_stop_recording();
+    } else {
+        tracing::info!("CLI: starting recording");
+        do_recording(app.clone());
+    }
+}
+
+/// Single-instance CLI surface for compositor-native binds, e.g.
+/// Hyprland `bind = SUPER, V, exec, voiceflow-tauri --toggle-record`.
+/// Runs in the already-running instance (the plugin forwards `args` to it).
+/// Returns true when a flag was consumed — the caller then skips the
+/// show-settings behavior. A cold start carrying a flag boots normally.
+fn handle_cli_args(app: &tauri::AppHandle, args: &[String]) -> bool {
+    if args.iter().any(|a| a == "--toggle-record") {
+        toggle_recording(app);
+        return true;
+    }
+    if args.iter().any(|a| a == "--start-recording") {
+        if !IS_RECORDING.load(Ordering::SeqCst) {
+            do_recording(app.clone());
+        }
+        return true;
+    }
+    if args.iter().any(|a| a == "--stop-recording") {
+        audio::request_stop_recording();
+        return true;
+    }
+    false
 }
 
 #[cfg(desktop)]
@@ -992,10 +1174,10 @@ fn unregister_recording_shortcut(app: &tauri::AppHandle, hotkey: &str) -> Result
 
     let shortcut: tauri_plugin_global_shortcut::Shortcut = hotkey
         .parse()
-        .map_err(|e| format!("Invalid shortcut '{}': {}", hotkey, e))?;
+        .map_err(|e| format!("Invalid shortcut '{hotkey}': {e}"))?;
     app.global_shortcut()
         .unregister(shortcut)
-        .map_err(|e| format!("Failed to unregister shortcut '{}': {}", hotkey, e))
+        .map_err(|e| format!("Failed to unregister shortcut '{hotkey}': {e}"))
 }
 
 // ── Windows shortcut release detection ────────────────────────────
@@ -1167,7 +1349,7 @@ pub fn graceful_shutdown(app: &tauri::AppHandle) {
     #[cfg(desktop)]
     {
         let state = app.state::<std::sync::Mutex<AppSettings>>();
-        let hotkey = state.lock().unwrap_or_else(|p| p.into_inner()).hotkey.clone();
+        let hotkey = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).hotkey.clone();
         if !hotkey.trim().is_empty() {
             let _ = unregister_recording_shortcut(app, &hotkey);
         }
@@ -1177,24 +1359,57 @@ pub fn graceful_shutdown(app: &tauri::AppHandle) {
 }
 
 // ── App entry ───────────────────────────────────────────────────────
+/// Managed state holding the portal bind generation (Linux only; unit
+/// elsewhere so the builder chain is identical on all platforms).
+#[cfg(target_os = "linux")]
+fn portal_state() -> std::sync::Mutex<portal::PortalHotkeyState> {
+    std::sync::Mutex::new(portal::PortalHotkeyState::default())
+}
+#[cfg(not(target_os = "linux"))]
+fn portal_state() -> std::sync::Mutex<()> {
+    std::sync::Mutex::new(())
+}
+
 pub fn run() {
+    // WebKitGTK's dmabuf renderer dies on NVIDIA proprietary drivers: the
+    // first map of a WebView kills the whole Wayland client with
+    // `Error 71 (Protocol error) dispatching to Wayland display` (fatal,
+    // uncatchable — it looks exactly like the old focus-request crash).
+    // Force the stable compositing path unless the user overrode it
+    // explicitly. Must run before any WebView exists (web processes inherit
+    // it). Linux-only; Windows/macOS never read this variable.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
     // Keep the WorkerGuard alive for the entire process lifetime so the
     // non-blocking file appender's flush thread stays running.
     let _log_guard = logging::init();
     tracing::info!("VoiceFlow starting");
 
     match tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            tray::show_already_running(app);
+        // Single-instance MUST be the first plugin registered so it runs
+        // before any other plugin can interfere (Tauri docs). It also
+        // forwards CLI args from a second launch to the running instance,
+        // which is how compositor-native binds (`--toggle-record` etc.)
+        // drive recording on Wayland.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // Compositor-native bind trigger (Phase 2 Wayland) takes
+            // precedence; otherwise focus the already-running Settings.
+            if !handle_cli_args(app, &args) {
+                tray::show_already_running(app);
+            }
         }))
+        .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(std::sync::Mutex::new(AppSettings::default()))
         .manage(std::sync::Mutex::new(Option::<ModelCache>::None))
+        .manage(portal_state())
         .invoke_handler(tauri::generate_handler![
             get_settings,
             set_settings,
+            overlay_ready,
             stop_recording,
             cancel_download,
             cancel_transcription,
@@ -1219,7 +1434,7 @@ pub fn run() {
             // survives across recordings and restarts.
             if let tauri::WindowEvent::Moved(pos) = event {
                 if window.label() == "voiceflow-overlay" {
-                    handle_overlay_moved(window.app_handle(), window, pos);
+                    handle_overlay_moved(window.app_handle(), window, *pos);
                 }
                 return;
             }
@@ -1241,7 +1456,7 @@ pub fn run() {
             load_custom_overlay_pos(&app_handle);
             let loaded_hotkey = loaded_settings.hotkey.clone();
             let state = app.state::<std::sync::Mutex<AppSettings>>();
-            *state.lock().unwrap_or_else(|p| p.into_inner()) = loaded_settings.clone();
+            *state.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = loaded_settings.clone();
 
             {
                 use tauri_plugin_autostart::ManagerExt;
@@ -1270,11 +1485,31 @@ pub fn run() {
                 return Err(e);
             }
 
+            // ── Preload the overlay WebView ─────────────────────────
+            // Creating the window lazily on the first recording meant the
+            // first pill often appeared blank while React mounted (>1.5 s).
+            // Build it now, hidden/idle, so it is warm before the user
+            // records and can acknowledge `overlay_ready` immediately.
+            if let Err(e) = get_or_create_overlay(&app_handle) {
+                tracing::warn!("overlay: preload failed: {}", e);
+            }
+
             // ── Register global shortcut ────────────────────────────
-            // Non-fatal: if registration fails entirely, the app still launches
-            // so the user can pick a different hotkey from Settings.
+            // Linux Wayland: portal task (the plugin is X11-only there and
+            // would double-fire alongside the portal in toggle mode).
+            // Everywhere else: plugin registration, as before. Non-fatal:
+            // if registration fails entirely, the app still launches so
+            // the user can pick a different hotkey from Settings.
+            #[cfg(all(desktop, target_os = "linux"))]
+            if platform::uses_portal_shortcuts() {
+                // Dev/source runs have no installed .desktop entry, which
+                // newer portals require for app-id registration.
+                portal::ensure_desktop_file();
+                portal::spawn_bind(&app_handle, loaded_hotkey.clone());
+            }
             #[cfg(desktop)]
-            if let Err(e) = register_recording_shortcut(&app_handle, &loaded_hotkey) {
+            if !platform::uses_portal_shortcuts() {
+                if let Err(e) = register_recording_shortcut(&app_handle, &loaded_hotkey) {
                 tracing::warn!(
                     hotkey = %loaded_hotkey,
                     "Could not register configured shortcut: {}", e
@@ -1290,9 +1525,10 @@ pub fn run() {
                     // Fallback succeeded — persist the fallback hotkey so settings
                     // reflect the actually-active shortcut.
                     let state = app.state::<std::sync::Mutex<AppSettings>>();
-                    let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut s = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     s.hotkey = fallback_hotkey;
                     let _ = save_settings(&app_handle, &s);
+                }
                 }
             }
 
@@ -1327,7 +1563,7 @@ pub fn run() {
                                     );
                                     if attempt < 3 {
                                         std::thread::sleep(std::time::Duration::from_secs(
-                                            attempt as u64 * 5,
+                                            u64::from(attempt) * 5,
                                         ));
                                     }
                                 }

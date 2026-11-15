@@ -1,4 +1,4 @@
-//! Structured logging setup for VoiceFlow.
+//! Structured logging setup for `VoiceFlow`.
 //!
 //! Initializes a `tracing` subscriber that writes to **both**:
 //!   1. stderr — for live developer feedback during `cargo run`.
@@ -97,10 +97,10 @@ pub fn init() -> Option<WorkerGuard> {
 fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let location = info
-            .location()
-            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-            .unwrap_or_else(|| "<unknown>".to_string());
+        let location = info.location().map_or_else(
+            || "<unknown>".to_string(),
+            |l| format!("{}:{}:{}", l.file(), l.line(), l.column()),
+        );
         let payload = info
             .payload()
             .downcast_ref::<&str>()

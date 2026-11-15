@@ -11,12 +11,14 @@ pub struct DictionaryEntry {
 
 const MAX_ENTRIES: usize = 200;
 
+/// Cached compiled regexes + a hash of the source entries for invalidation.
+type RegexCache = Option<(u64, Vec<(regex::Regex, String)>)>;
+
 /// Serializes all dictionary file read-modify-write operations to prevent
 /// data loss when concurrent calls race.
 static DICTIONARY_LOCK: Mutex<()> = Mutex::new(());
 
-/// Cached compiled regexes + a hash of the source entries for invalidation.
-static REGEX_CACHE: Mutex<Option<(u64, Vec<(regex::Regex, String)>)>> = Mutex::new(None);
+static REGEX_CACHE: Mutex<RegexCache> = Mutex::new(None);
 
 fn hash_entries(entries: &[DictionaryEntry]) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -31,7 +33,7 @@ fn hash_entries(entries: &[DictionaryEntry]) -> u64 {
 fn get_or_build_regexes(entries: &[DictionaryEntry]) -> Vec<(regex::Regex, String)> {
     let hash = hash_entries(entries);
     {
-        let cache = REGEX_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+        let cache = REGEX_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((cached_hash, ref regexes)) = *cache {
             if cached_hash == hash {
                 return regexes.clone();
@@ -41,17 +43,21 @@ fn get_or_build_regexes(entries: &[DictionaryEntry]) -> Vec<(regex::Regex, Strin
     // Build fresh
     let regexes: Vec<_> = entries
         .iter()
-        .map(|entry| {
+        .filter_map(|entry| {
             let escaped = regex::escape(&entry.phrase);
-            let pattern = format!(r"\b{}\b", escaped);
-            let re = RegexBuilder::new(&pattern)
-                .case_insensitive(true)
-                .build()
-                .expect("regex::escape always produces a valid pattern");
-            (re, entry.replacement.clone())
+            let pattern = format!(r"\b{escaped}\b");
+            match RegexBuilder::new(&pattern).case_insensitive(true).build() {
+                Ok(re) => Some((re, entry.replacement.clone())),
+                Err(e) => {
+                    // `regex::escape` should make this unreachable, but skip
+                    // the entry rather than crash the app if it ever happens.
+                    tracing::warn!("dictionary: skipping invalid pattern '{pattern}': {e}");
+                    None
+                }
+            }
         })
         .collect();
-    let mut cache = REGEX_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    let mut cache = REGEX_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     *cache = Some((hash, regexes.clone()));
     regexes
 }
@@ -108,7 +114,7 @@ pub fn apply_dictionary_from_app(app: &tauri::AppHandle, text: &str) -> String {
 
 #[tauri::command]
 pub fn get_dictionary(app: tauri::AppHandle) -> Result<Vec<DictionaryEntry>, String> {
-    let _lock = DICTIONARY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = DICTIONARY_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let Some(path) = dictionary_path(&app) else {
         return Err("Could not resolve dictionary path".to_string());
@@ -125,7 +131,7 @@ pub fn add_dictionary_entry(
     if phrase.trim().is_empty() || replacement.trim().is_empty() {
         return Err("Phrase and replacement must not be empty".to_string());
     }
-    let _lock = DICTIONARY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = DICTIONARY_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let Some(path) = dictionary_path(&app) else {
         return Err("Could not resolve dictionary path".to_string());
@@ -155,7 +161,7 @@ pub fn add_dictionary_entry(
 
 #[tauri::command]
 pub fn remove_dictionary_entry(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    let _lock = DICTIONARY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = DICTIONARY_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let Some(path) = dictionary_path(&app) else {
         return Err("Could not resolve dictionary path".to_string());
@@ -175,7 +181,7 @@ pub fn update_dictionary_entry(
     if phrase.trim().is_empty() || replacement.trim().is_empty() {
         return Err("Phrase and replacement must not be empty".to_string());
     }
-    let _lock = DICTIONARY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = DICTIONARY_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let Some(path) = dictionary_path(&app) else {
         return Err("Could not resolve dictionary path".to_string());

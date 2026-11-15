@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { CheckCircle2, Square, Mic, AlertCircle } from "lucide-react";
+import { AlertCircle, Check, Mic, Square } from "lucide-react";
 
 type OverlayState = "idle" | "recording" | "transcribing" | "done" | "error";
 
@@ -51,23 +51,18 @@ function playCompletionSound() {
   }
 }
 
+// Per-bar response curves, so the seven bars react differently instead of
+// moving as one block. Heights are plain inline styles (no animation
+// library): framer-motion promotes the pill to a composited layer, and
+// WebKitGTK on Wayland then fails to repaint most of it.
+const WAVE_CURVES = [0.35, 0.7, 1, 0.55, 0.85, 0.45, 0.65];
+
 function WaveformBars({ amplitude }: { amplitude: number }) {
-  // Seven bars with per-bar response curves; fill uses the app accent token
-  // so the pill matches the Settings window in any theme.
-  const response = [0.35, 0.7, 1, 0.55, 0.85, 0.45, 0.65];
   return (
-    <div className="flex items-center gap-[2px] h-[18px] w-[35px]" aria-hidden>
-      {response.map((curve, i) => {
-        const h = Math.min(1, Math.max(0.12, amplitude * (0.35 + curve)));
-        return (
-          <motion.div
-            key={i}
-            className="w-[3px] rounded-full"
-            style={{ background: "var(--accent)" }}
-            animate={{ height: `${h * 100}%`, opacity: 0.45 + amplitude * 0.55 }}
-            transition={{ duration: 0.15, ease: "easeOut" }}
-          />
-        );
+    <div className="ov-wave" aria-hidden>
+      {WAVE_CURVES.map((curve, i) => {
+        const h = Math.min(1, Math.max(0.14, amplitude * (0.35 + curve)));
+        return <span key={i} className="ov-wave-bar" style={{ height: `${h * 100}%` }} />;
       })}
     </div>
   );
@@ -75,15 +70,9 @@ function WaveformBars({ amplitude }: { amplitude: number }) {
 
 function AnimatedDots() {
   return (
-    <span className="inline-flex gap-[2px]" aria-hidden>
+    <span className="ov-dots" aria-hidden>
       {[0, 1, 2].map((i) => (
-        <motion.span
-          key={i}
-          className="w-[3px] h-[3px] rounded-full"
-          style={{ background: "var(--text-muted)" }}
-          animate={{ opacity: [0.25, 1, 0.25] }}
-          transition={{ duration: 1.2, repeat: Infinity, delay: i * 0.2, ease: "easeInOut" }}
-        />
+        <span key={i} style={{ animationDelay: `${i * 160}ms` }} />
       ))}
     </span>
   );
@@ -118,34 +107,13 @@ export default function Overlay() {
     [goIdle],
   );
 
-  // Mark the document as overlay mode so the HTML/body background is transparent.
+  // Mark the document as overlay mode so the HTML/body background is
+  // transparent (the window itself is transparent on platforms where the
+  // compositor supports per-pixel alpha).
   useEffect(() => {
     document.documentElement.classList.add("overlay-mode");
     return () => {
       document.documentElement.classList.remove("overlay-mode");
-    };
-  }, []);
-
-  useEffect(() => {
-    const applyTheme = (t: string) => {
-      const theme = t || "system";
-      document.documentElement.dataset.theme = theme;
-      document.documentElement.style.colorScheme = theme === "system" ? "light dark" : theme;
-    };
-    // Apply persisted theme on mount.
-    applyTheme(localStorage.getItem("voiceflow-theme") || "system");
-    // Listen for theme changes from the main window.
-    let unlisten: (() => void) | null = null;
-    let cancelled = false;
-    listen<{ theme: string }>("theme-changed", (event) => {
-      applyTheme(event.payload.theme);
-    }).then((fn) => {
-      if (cancelled) fn();
-      else unlisten = fn;
-    });
-    return () => {
-      cancelled = true;
-      unlisten?.();
     };
   }, []);
 
@@ -237,8 +205,8 @@ export default function Overlay() {
         setErrorMsg(event.payload || "Recording failed");
         setAmplitude(0);
         setState("error");
-        // The backend parks the window off-screen shortly after emitting;
-        // reset locally in case this surface stays visible.
+        // The backend hides the window shortly after emitting; reset locally
+        // in case this surface stays visible (e.g. paste degraded notice).
         scheduleIdle(2200);
       });
       if (cancelled) {
@@ -246,6 +214,16 @@ export default function Overlay() {
         return;
       }
       unlistenError = s4;
+
+      // Tell the backend the overlay is mounted and listening. Recording
+      // waits for this handshake before showing the window, so the first
+      // recording never flashes an empty/stale surface.
+      try {
+        await invoke("overlay_ready");
+      } catch {
+        // Command only exists on the desktop backend; harmless in a plain
+        // browser preview.
+      }
     };
     setup();
 
@@ -276,159 +254,65 @@ export default function Overlay() {
   const showDot = pill.dot || !pillVisible;
   const pillLeft = pill.appIcon || showDot || pill.timer;
   const pillRight = pill.waveform || pill.mic;
-  // Dot-only pill (everything off, or only the dot on) renders as a perfect
-  // 44px circle instead of a stretched oval — but only while recording.
-  // Transcribing/done/error states need the full pill width for their text.
-  const dotOnly =
-    state === "recording" &&
-    !isToggle &&
-    showDot &&
-    !pill.timer &&
-    !pill.waveform &&
-    !pill.mic &&
-    !pill.appIcon;
+
+  if (state === "idle") {
+    return <div className="ov-root" />;
+  }
+
   return (
-    <div
-      className="w-full h-full flex items-center justify-center select-none"
-      style={{ background: "transparent" }}
-    >
-      <AnimatePresence mode="wait">
-        {state !== "idle" && (
-          <motion.div
-            key={
-              isDone ? "done" : isError ? "error" : isTranscribing ? "transcribing" : "recording"
-            }
-            role="status"
-            aria-live="polite"
-            initial={{ opacity: 0, y: 10, scale: 0.92 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -6, scale: 0.96 }}
-            transition={{ duration: 0.25, ease: [0.32, 0.72, 0, 1] }}
-            className={`glass-overlay-capsule h-[44px] rounded-full flex items-center cursor-grab active:cursor-grabbing ${
-              dotOnly ? "w-[44px] justify-center px-0" : "gap-2 px-3"
-            }`}
-            data-tauri-drag-region
-            title="Drag to move"
-          >
-            {isError ? (
-              <>
-                <AlertCircle size={17} strokeWidth={2.5} style={{ color: "var(--danger)" }} />
-                <span
-                  className="text-[12px] font-medium truncate max-w-[118px]"
-                  style={{ color: "var(--danger)" }}
-                  title={errorMsg}
-                >
-                  {errorMsg}
-                </span>
-              </>
-            ) : isDone ? (
-              <>
-                <motion.span
-                  initial={{ scale: 0.4 }}
-                  animate={{ scale: 1 }}
-                  transition={{ type: "spring", stiffness: 500, damping: 22 }}
-                >
-                  <CheckCircle2 size={19} strokeWidth={2.5} style={{ color: "var(--success)" }} />
-                </motion.span>
-                {stats && (
-                  <span
-                    className="text-[13px] font-medium tabular-nums whitespace-nowrap"
-                    style={{ color: "var(--text-primary)" }}
-                  >
-                    {stats.words} {stats.words === 1 ? "word" : "words"}
-                    <span className="mx-1.5" style={{ color: "var(--text-faint)" }}>
-                      ·
-                    </span>
-                    {stats.durationSeconds.toFixed(1)}s
-                  </span>
-                )}
-              </>
-            ) : isTranscribing ? (
-              <>
-                <motion.span
-                  className="inline-block w-[16px] h-[16px] rounded-full border-2"
-                  style={{ borderColor: "var(--accent-medium)", borderTopColor: "var(--accent)" }}
-                  animate={{ rotate: 360 }}
-                  transition={{ duration: 0.9, repeat: Infinity, ease: "linear" }}
-                />
-                <span
-                  className="text-[13px] font-medium tracking-wide whitespace-nowrap"
-                  style={{ color: "var(--text-primary)" }}
-                >
-                  Transcribing
-                </span>
-                <AnimatedDots />
-              </>
-            ) : (
-              <>
-                {pill.appIcon && (
-                  <img
-                    src="icon-32.png"
-                    alt=""
-                    draggable={false}
-                    className="w-[24px] h-[24px] rounded-[6px] shrink-0"
-                  />
-                )}
-                {isToggle ? (
-                  <motion.div
-                    className="w-[18px] h-[18px] rounded-full flex items-center justify-center"
-                    style={{ background: "var(--danger-soft)" }}
-                    animate={{ scale: [1, 1.15, 1] }}
-                    transition={{ duration: 1.2, repeat: Infinity, ease: "easeInOut" }}
-                  >
-                    <Square size={9} style={{ fill: "var(--danger)", stroke: "var(--danger)" }} />
-                  </motion.div>
-                ) : (
-                  showDot && (
-                    <span className="relative flex w-[10px] h-[10px] shrink-0">
-                      <motion.span
-                        className="absolute inline-flex w-full h-full rounded-full"
-                        style={{ background: "var(--danger)" }}
-                        animate={{ scale: [1, 2.1], opacity: [0.5, 0] }}
-                        transition={{ duration: 1.4, repeat: Infinity, ease: "easeOut" }}
-                      />
-                      <motion.span
-                        className="relative inline-flex w-[10px] h-[10px] rounded-full"
-                        style={{
-                          background: "var(--danger)",
-                          boxShadow: "0 0 8px rgba(255,69,58,0.6)",
-                        }}
-                        animate={{ scale: [1, 1.2, 1] }}
-                        transition={{ duration: 1.4, repeat: Infinity, ease: "easeInOut" }}
-                      />
-                    </span>
-                  )
-                )}
-
-                {pill.timer && (
-                  <span
-                    className="text-[13px] font-semibold tabular-nums tracking-wide whitespace-nowrap"
-                    style={{ color: "var(--text-primary)" }}
-                  >
-                    {formatTimer(elapsed)}
-                  </span>
-                )}
-
-                {pillLeft && pillRight && !isToggle && (
-                  <div className="w-px h-3.5" style={{ background: "var(--border-subtle)" }} />
-                )}
-
-                {!isToggle ? (
-                  pill.waveform && <WaveformBars amplitude={amplitude} />
-                ) : (
-                  <span className="text-[10px] font-medium" style={{ color: "var(--text-muted)" }}>
-                    tap to stop
-                  </span>
-                )}
-
-                {pill.mic && (
-                  <Mic size={12} strokeWidth={2} style={{ color: "var(--text-faint)" }} />
-                )}
-              </>
+    <div className="ov-root">
+      <div className="ov-pill" data-state={state} role="status" aria-live="polite">
+        {isError ? (
+          <>
+            <AlertCircle size={16} strokeWidth={2.4} className="ov-error-icon" />
+            <span className="ov-error-text" title={errorMsg}>
+              {errorMsg}
+            </span>
+          </>
+        ) : isDone ? (
+          <>
+            <Check size={17} strokeWidth={2.6} className="ov-success-icon" />
+            {stats && (
+              <span className="ov-done-text">
+                {stats.words} {stats.words === 1 ? "word" : "words"}
+                <span className="ov-sep">·</span>
+                {stats.durationSeconds.toFixed(1)}s
+              </span>
             )}
-          </motion.div>
+          </>
+        ) : isTranscribing ? (
+          <>
+            <span className="ov-spinner" aria-hidden />
+            <span className="ov-label">Transcribing</span>
+            <AnimatedDots />
+          </>
+        ) : (
+          <>
+            {pill.appIcon && (
+              <img src="icon-32.png" alt="" draggable={false} className="ov-app-icon" />
+            )}
+            {isToggle ? (
+              <span className="ov-stop" aria-hidden>
+                <Square size={8} fill="currentColor" strokeWidth={0} />
+              </span>
+            ) : (
+              showDot && <span className="ov-dot" aria-hidden />
+            )}
+
+            {pill.timer && <span className="ov-timer">{formatTimer(elapsed)}</span>}
+
+            {pillLeft && pillRight && !isToggle && <span className="ov-divider" />}
+
+            {isToggle ? (
+              <span className="ov-toggle-hint">tap to stop</span>
+            ) : (
+              pill.waveform && <WaveformBars amplitude={amplitude} />
+            )}
+
+            {pill.mic && <Mic size={12} strokeWidth={2} className="ov-mic" />}
+          </>
         )}
-      </AnimatePresence>
+      </div>
     </div>
   );
 }

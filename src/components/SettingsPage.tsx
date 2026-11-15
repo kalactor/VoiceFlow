@@ -47,6 +47,7 @@ interface SettingsData {
   language: string;
   auto_paste: boolean;
   copy_only: boolean;
+  paste_backend: string;
   hotkey: string;
   max_recording_seconds: number;
   microphone_id: string;
@@ -163,6 +164,16 @@ const THEMES = [
   { value: "dark", label: "Dark" },
 ];
 
+// Paste keypress backend (Phase 1 Wayland). Auto picks the chain from the
+// detected session; pinning one backend is useful for testing each rung.
+const PASTE_BACKENDS = [
+  { value: "auto", label: "Auto (recommended)" },
+  { value: "wtype", label: "wtype (Hyprland / wlroots)" },
+  { value: "dotool", label: "dotool (needs input group)" },
+  { value: "ydotool", label: "ydotool (needs ydotoold daemon)" },
+  { value: "clipboard", label: "Clipboard only (no keypress)" },
+];
+
 type SectionKey =
   | "general"
   | "models"
@@ -207,6 +218,7 @@ export default function SettingsPage({
     language: "en",
     auto_paste: true,
     copy_only: false,
+    paste_backend: "auto",
     hotkey: "Ctrl+Shift+F12",
     max_recording_seconds: 120,
     microphone_id: "",
@@ -803,6 +815,23 @@ export default function SettingsPage({
                       ariaLabel="Copy to clipboard only"
                     />
                   </SettingRow>
+
+                  <RowDivider />
+
+                  <div>
+                    <h3 className="text-body-md font-medium text-on-surface">Paste method</h3>
+                    <p className="text-caption text-on-surface-variant mt-0.5 mb-3">
+                      Which tool presses Ctrl+V after transcription. Auto picks
+                      wtype → dotool → ydotool on Wayland.
+                    </p>
+                    <CustomSelect
+                      label=""
+                      value={settings.paste_backend || "auto"}
+                      disabled={isRecording}
+                      options={PASTE_BACKENDS}
+                      onChange={(v) => setSettings((s) => ({ ...s, paste_backend: v }))}
+                    />
+                  </div>
 
                   <RowDivider />
 

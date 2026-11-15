@@ -1,7 +1,20 @@
 # VoiceFlow on Wayland — Phased Implementation Plan
 
-> Research report + build plan. Status: RESEARCHED, NOT IMPLEMENTED.
-> Start work with: "read WAYLAND.md and implement Phase N".
+> Research report + build plan. Status: ALL PHASES DONE (0–3, verified live
+> on Arch+Hyprland 2026-09-07 — see per-phase notes), plus follow-up fixes
+> below. Start work with: "read WAYLAND.md and implement Phase N".
+>
+> ## Follow-up fixes
+> - Mic list curation (`mics.rs`): hide ALSA outputs/route aliases, friendly
+>   names for real inputs; `record_audio` falls back to default on stale ids.
+> - `CustomSelect` dropdown: capped height + scroll, flip-up, truncation.
+> - Main-window show on Wayland sends no focus requests at all
+>   (`tray::show_main_window`): `set_focus()`/`unminimize()` on a fresh map
+>   raced the surface configure handshake and killed the client with fatal
+>   Error 71 — and the calls report `Ok` before the async kill, so it can't
+>   be caught, only avoided. Hidden windows get `show()` alone, minimized
+>   ones get `unminimize()` (already-configured surface, safe), visible ones
+>   are left untouched; X11/Win/macOS unchanged.
 > Primary target compositor: **Hyprland** (Arch). Secondary: GNOME/KDE, X11 (no regressions).
 
 ## 0. Context
@@ -61,6 +74,14 @@ Goal: best possible Hyprland experience before touching Rust.
 
 ## Phase 1 — Paste that works (small Rust)
 
+> Status (2026-09-07): IMPLEMENTED. `src-tauri/src/platform.rs` (session
+> detection + unit tests), `injector.rs` shell-out chain, `arboard` +
+> `wayland-data-control`, copy-only degradation onto the overlay error pill,
+> Settings → General → Output → Paste method selector. Verified live on
+> Arch+Hyprland: record → Whisper base in 1.7 s → `pasted via wtype` into a
+> GTK app; fallback order + all-fail degradation covered by fake-binary unit
+> tests; enigo path preserved verbatim for X11.
+
 Goal: transcription reliably lands in the focused app on Wayland; graceful
 degradation when it can't.
 
@@ -88,6 +109,20 @@ degradation when it can't.
 
 ## Phase 2 — Hotkey that fires (medium Rust)
 
+> Status (2026-09-07): IMPLEMENTED, both tracks. Portal: `src-tauri/src/portal.rs`
+> (`register_host_app` + auto `NoDisplay` `.desktop` for the portal-1.21
+> app-id requirement, trigger conversion, generation-guarded rebind,
+> plugin fallback under XWayland). CLI: `--toggle-record` /
+> `--start-recording` / `--stop-recording` via single-instance forwarding.
+> Verified live on Arch+Hyprland: portal register+bind+listen, compositor
+> `global` dispatch → Activated → toggle start/stop → transcribe → wtype
+> paste; all three CLI flags; cold (fresh-launch) binds. Learnings:
+> Hyprland assigns NO trigger itself — key must be bound compositor-side to
+> `global, com.voiceflow.app:voiceflow-record` (preferred_trigger ignored
+> there; used by KDE/GNOME). Hold-mode physical press/release still needs
+> that user bind; overlay steals focus without a `nofocus` rule (paste then
+> lands in the overlay — add `nofocus` to the Phase-0 rule).
+
 Goal: recording starts/stops from a global hotkey on Wayland.
 
 1. Preferred: `ashpd` GlobalShortcuts portal (new optional dep `ashpd`).
@@ -106,6 +141,19 @@ Goal: recording starts/stops from a global hotkey on Wayland.
    No regression on X11/Windows/macOS (feature-gated/`cfg(target_os)`).
 
 ## Phase 3 — Overlay & tray polish (optional, defer)
+
+> Status (2026-09-07): IMPLEMENTED the in-scope item. Overlay uses
+> show/hide on Wayland (`platform::overlay_uses_show_hide`, `hide_overlay`)
+> instead of move/park/position; verified live via `hyprctl clients`:
+> absent before recording, present during (`title: VoiceFlow Overlay`,
+> `class: voiceflow-tauri`), absent after — including a reuse cycle.
+> Tray needed no code (already dynamic cross-platform; hosting docs in
+> README). `wdotool` re-checked 2026-09-07: v0.5.3, "early but usable",
+> KDE/GNOME backends still experimental — stays watch-only, current
+> `wtype`→`dotool`→`ydotool` chain stands. `gtk4-layer-shell` helper
+> remains out of scope (unneeded). Residual user-side item: overlay
+> steals focus without a `nofocus` window rule — add it to the Phase-0
+> rule (README snippet already includes it).
 
 1. Overlay on Wayland: replace move/park/position with show/hide + compositor
    placement when a Wayland session is detected (`set_position`/`always_on_top`

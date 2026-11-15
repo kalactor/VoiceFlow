@@ -40,9 +40,8 @@ fn history_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
 }
 
 fn load_entries(path: &std::path::Path) -> Vec<HistoryEntry> {
-    let contents = match std::fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
+    let Ok(contents) = std::fs::read_to_string(path) else {
+        return Vec::new();
     };
     match serde_json::from_str::<Vec<HistoryEntry>>(&contents) {
         Ok(entries) => entries,
@@ -74,7 +73,7 @@ pub fn append_entry(
     text: &str,
     duration_seconds: f64,
 ) -> Result<(), String> {
-    let _lock = HISTORY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = HISTORY_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let Some(path) = history_path(app) else {
         return Err("Could not resolve history path".to_string());
@@ -116,7 +115,7 @@ pub fn append_entry(
 
 #[tauri::command]
 pub fn get_history_stats(app: tauri::AppHandle) -> Result<HistoryStats, String> {
-    let _lock = HISTORY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = HISTORY_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let Some(path) = history_path(&app) else {
         return Err("Could not resolve history path".to_string());
@@ -150,7 +149,7 @@ pub fn get_history_entries(
     limit: usize,
     offset: usize,
 ) -> Result<Vec<HistoryEntry>, String> {
-    let _lock = HISTORY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = HISTORY_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let Some(path) = history_path(&app) else {
         return Err("Could not resolve history path".to_string());
@@ -163,7 +162,7 @@ pub fn get_history_entries(
 
 #[tauri::command]
 pub fn delete_history_entry(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    let _lock = HISTORY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = HISTORY_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let Some(path) = history_path(&app) else {
         return Err("Could not resolve history path".to_string());
@@ -180,7 +179,7 @@ fn format_csv_field(field: &str) -> String {
     // of the cell value, not a visible artifact.
     let sanitized = if let Some(first) = field.chars().next() {
         if first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r' {
-            format!("'{}", field)
+            format!("'{field}")
         } else {
             field.to_string()
         }
@@ -205,7 +204,7 @@ fn format_txt_timestamp(timestamp_ms: u64) -> String {
 
 #[tauri::command]
 pub fn export_history_txt(app: tauri::AppHandle) -> Result<String, String> {
-    let _lock = HISTORY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = HISTORY_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let Some(path) = history_path(&app) else {
         return Err("Could not resolve history path".to_string());
@@ -240,7 +239,7 @@ pub fn export_history_txt(app: tauri::AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 pub fn export_history_csv(app: tauri::AppHandle) -> Result<String, String> {
-    let _lock = HISTORY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = HISTORY_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let Some(path) = history_path(&app) else {
         return Err("Could not resolve history path".to_string());
@@ -265,7 +264,7 @@ pub fn export_history_csv(app: tauri::AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 pub fn clear_history(app: tauri::AppHandle) -> Result<(), String> {
-    let _lock = HISTORY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = HISTORY_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let Some(path) = history_path(&app) else {
         return Err("Could not resolve history path".to_string());
