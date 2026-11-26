@@ -9,15 +9,135 @@ use tauri::{AppHandle, Emitter, Manager};
 static DOWNLOAD_CANCEL: AtomicBool = AtomicBool::new(false);
 static DOWNLOADING: Mutex<Option<String>> = Mutex::new(None);
 
-/// Validate that `model_size` is one of the supported values.
+/// Metadata for one downloadable Whisper model.
+///
+/// `id` is persisted in `settings.json` and emitted to the frontend, so it must
+/// stay stable. `sha256` is the Hugging Face LFS object hash, which lets us
+/// detect truncated or swapped files after download.
+pub struct ModelSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub repo: &'static str,
+    pub filename: &'static str,
+    /// Full-precision filename that older installs may still have on disk.
+    pub legacy_filename: Option<&'static str>,
+    pub size_bytes: u64,
+    pub sha256: &'static str,
+    pub english_only: bool,
+    /// Needs a CUDA/Metal build to transcribe fast enough for dictation.
+    pub gpu_recommended: bool,
+}
+
+/// All models offered in Settings, ordered from smallest/fastest to largest.
+pub const MODELS: &[ModelSpec] = &[
+    ModelSpec {
+        id: "tiny",
+        label: "Tiny",
+        description: "Fastest, lower accuracy",
+        repo: "ggerganov/whisper.cpp",
+        filename: "ggml-tiny-q5_1.bin",
+        legacy_filename: Some("ggml-tiny.bin"),
+        size_bytes: 32_152_673,
+        sha256: "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7",
+        english_only: false,
+        gpu_recommended: false,
+    },
+    ModelSpec {
+        id: "base",
+        label: "Base",
+        description: "Balanced default",
+        repo: "ggerganov/whisper.cpp",
+        filename: "ggml-base-q5_1.bin",
+        legacy_filename: Some("ggml-base.bin"),
+        size_bytes: 59_707_625,
+        sha256: "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
+        english_only: false,
+        gpu_recommended: false,
+    },
+    ModelSpec {
+        id: "small",
+        label: "Small",
+        description: "Slower, higher accuracy",
+        repo: "ggerganov/whisper.cpp",
+        filename: "ggml-small-q5_1.bin",
+        legacy_filename: Some("ggml-small.bin"),
+        size_bytes: 190_085_487,
+        sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+        english_only: false,
+        gpu_recommended: false,
+    },
+    ModelSpec {
+        id: "base.en",
+        label: "Base (English)",
+        description: "Better English accuracy at base speed",
+        repo: "ggerganov/whisper.cpp",
+        filename: "ggml-base.en-q5_1.bin",
+        legacy_filename: None,
+        size_bytes: 59_721_011,
+        sha256: "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f",
+        english_only: true,
+        gpu_recommended: false,
+    },
+    ModelSpec {
+        id: "small.en",
+        label: "Small (English)",
+        description: "Best accuracy that stays fast on CPU",
+        repo: "ggerganov/whisper.cpp",
+        filename: "ggml-small.en-q5_1.bin",
+        legacy_filename: None,
+        size_bytes: 190_098_681,
+        sha256: "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30",
+        english_only: true,
+        gpu_recommended: false,
+    },
+    ModelSpec {
+        id: "large-v3-turbo",
+        label: "Large v3 Turbo",
+        description: "Near large-v3 accuracy, much faster; GPU build recommended",
+        repo: "ggerganov/whisper.cpp",
+        filename: "ggml-large-v3-turbo-q5_0.bin",
+        legacy_filename: None,
+        size_bytes: 574_041_195,
+        sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+        english_only: false,
+        gpu_recommended: true,
+    },
+    ModelSpec {
+        id: "large-v3",
+        label: "Large v3",
+        description: "Highest multilingual accuracy, slowest; GPU build recommended",
+        repo: "ggerganov/whisper.cpp",
+        filename: "ggml-large-v3-q5_0.bin",
+        legacy_filename: None,
+        size_bytes: 1_081_140_203,
+        sha256: "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
+        english_only: false,
+        gpu_recommended: true,
+    },
+    ModelSpec {
+        id: "distil-large-v3.5",
+        label: "Distil Large v3.5 (English)",
+        description: "Large-model English accuracy with a faster decoder; GPU build recommended",
+        repo: "distil-whisper/distil-large-v3.5-ggml",
+        filename: "ggml-model.bin",
+        legacy_filename: None,
+        size_bytes: 1_519_521_155,
+        sha256: "ec2498919b498c5f6b00041adb45650124b3cd9f26f545fffa8f5d11c28dcf26",
+        english_only: true,
+        gpu_recommended: true,
+    },
+];
+
+/// Validate that `model_size` is one of the supported model ids.
 fn validate_model_size(model_size: &str) -> Result<(), String> {
-    if SUPPORTED_MODEL_SIZES.contains(&model_size) {
+    if is_supported(model_size) {
         Ok(())
     } else {
         Err(format!(
             "Unsupported model size '{}'. Supported: {}",
             model_size,
-            SUPPORTED_MODEL_SIZES.join(", ")
+            supported_ids().join(", ")
         ))
     }
 }
@@ -26,11 +146,6 @@ fn validate_model_size(model_size: &str) -> Result<(), String> {
 pub fn request_cancel_download() {
     DOWNLOAD_CANCEL.store(true, Ordering::SeqCst);
 }
-
-const MODEL_BASE_URL: &str =
-    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
-
-pub const SUPPORTED_MODEL_SIZES: [&str; 3] = ["tiny", "base", "small"];
 
 /// Maximum number of download retry attempts for transient failures.
 const MAX_DOWNLOAD_RETRIES: u32 = 3;
@@ -42,50 +157,55 @@ const RETRY_DELAY_SECS: u64 = 3;
 /// as corrupted/truncated, even if the expected size is unknown.
 const MIN_MODEL_FILE_BYTES: u64 = 1024 * 1024;
 
-/// Preferred quantized filename (`Q5_1` = fast CPU inference, minimal quality loss).
-pub fn model_filename_quantized(model_size: &str) -> String {
-    format!("ggml-{model_size}-q5_1.bin")
+/// Look up a model by its stable id.
+pub fn get(model_size: &str) -> Option<&'static ModelSpec> {
+    MODELS.iter().find(|m| m.id == model_size)
 }
 
-/// Legacy full-precision filename.
-pub fn model_filename_fp16(model_size: &str) -> String {
-    format!("ggml-{model_size}.bin")
+/// Whether `model_size` is a model we know how to download and load.
+pub fn is_supported(model_size: &str) -> bool {
+    get(model_size).is_some()
 }
 
-/// Returns the quantized filename as default download target.
+/// All supported model ids (used in validation error messages).
+pub fn supported_ids() -> Vec<&'static str> {
+    MODELS.iter().map(|m| m.id).collect()
+}
+
+/// Download filename for a model. Unsupported ids get a sanitized fallback
+/// so error paths never build a path from raw input.
 pub fn model_filename(model_size: &str) -> String {
-    // Defensive: unsupported sizes fall back to a safe filename.
-    if !SUPPORTED_MODEL_SIZES.contains(&model_size) {
-        return format!("ggml-{}-q5_1.bin", regex::escape(model_size));
-    }
-    model_filename_quantized(model_size)
+    get(model_size).map_or_else(
+        || format!("ggml-{}-q5_1.bin", regex::escape(model_size)),
+        |m| m.filename.to_string(),
+    )
 }
 
 pub fn model_url(model_size: &str) -> String {
-    format!("{}/{}?download=true", MODEL_BASE_URL, model_filename(model_size))
+    get(model_size).map_or_else(String::new, |m| {
+        format!(
+            "https://huggingface.co/{}/resolve/main/{}?download=true",
+            m.repo, m.filename
+        )
+    })
 }
 
 pub fn expected_model_size(model_size: &str) -> Option<u64> {
-    // Actual file sizes for Q5_1 quantized models from HuggingFace.
-    match model_size {
-        "tiny" => Some(31 * 1024 * 1024),
-        "base" => Some(57 * 1024 * 1024),
-        "small" => Some(181 * 1024 * 1024),
-        _ => None,
-    }
+    get(model_size).map(|m| m.size_bytes)
 }
 
-/// Known-good SHA-256 checksums for `Q5_1` quantized models.
-/// These are verified against the `HuggingFace` hosted files.
-/// If a checksum is None, verification is skipped (defensive for new models).
+/// Known-good SHA-256 checksums, verified against the Hugging Face LFS hashes.
 pub fn expected_sha256(model_size: &str) -> Option<&'static str> {
-    match model_size {
-        // Checksums from ggerganov/whisper.cpp HuggingFace repository.
-        // Updated 2025-01 — re-verify if models change upstream.
-        "tiny"  => Some("7dcf8cd5a37e0199dea148a7de8cd2ddf83bcbe0e0c597f3bfab3cae3bbf1ec6"),
-        "base"  => Some("d84c7c54dd2a65018c8992a55db3e94f9a1f4d0dfba21bd3c8e18c0f4d7b3028"),
-        "small" => Some("4d4ff40b53f56faa7a0c6a6e46bec7a6b9e0fa4c0c7eaf3d76bfbad86e4f0ae8"),
-        _ => None,
+    get(model_size).map(|m| m.sha256)
+}
+
+/// English-only models cannot honour a non-English language setting.
+/// Return the language that should actually be passed to whisper.cpp.
+pub fn effective_language<'a>(model_size: &str, requested: &'a str) -> &'a str {
+    if get(model_size).is_some_and(|m| m.english_only) {
+        "en"
+    } else {
+        requested
     }
 }
 
@@ -111,18 +231,14 @@ fn is_valid_model_file(path: &PathBuf) -> bool {
 }
 
 /// Search several well-known locations for the model file.
-/// Prefers quantized (`q5_1`) models, falls back to FP16 if already downloaded.
-/// Validates that found files meet minimum size requirements.
+/// Uses the registry filename, falling back to the legacy FP16 file for the
+/// original tiny/base/small models. Validates that found files meet the
+/// minimum size requirement.
 pub fn find_model(app: &AppHandle, model_size: &str) -> Option<PathBuf> {
-    if !SUPPORTED_MODEL_SIZES.contains(&model_size) {
-        return None;
-    }
-    let filenames = [
-        model_filename_quantized(model_size),
-        model_filename_fp16(model_size),
-    ];
+    let spec = get(model_size)?;
+    let filenames = std::iter::once(spec.filename).chain(spec.legacy_filename);
 
-    for filename in &filenames {
+    for filename in filenames {
         let candidates: Vec<PathBuf> = {
             let mut v = vec![models_dir(app).join(filename)];
             if let Ok(cwd) = std::env::current_dir() {
@@ -485,5 +601,68 @@ pub fn cleanup_stale_downloads(app: &AppHandle) {
                 let _ = fs::remove_file(&path);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn registry_ids_are_unique() {
+        let ids: HashSet<_> = MODELS.iter().map(|m| m.id).collect();
+        assert_eq!(ids.len(), MODELS.len());
+        assert!(MODELS
+            .iter()
+            .all(|m| !m.id.is_empty() && !m.label.is_empty()));
+    }
+
+    #[test]
+    fn registry_hashes_are_sha256_hex() {
+        for spec in MODELS {
+            assert_eq!(spec.sha256.len(), 64, "{}", spec.id);
+            assert!(
+                spec.sha256.chars().all(|c| c.is_ascii_hexdigit()),
+                "{}",
+                spec.id
+            );
+        }
+    }
+
+    #[test]
+    fn registry_metadata_resolves_consistently() {
+        for spec in MODELS {
+            assert!(
+                std::path::Path::new(spec.filename)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("bin")),
+                "{}",
+                spec.id
+            );
+            assert!(spec.size_bytes > MIN_MODEL_FILE_BYTES, "{}", spec.id);
+            assert_eq!(model_filename(spec.id), spec.filename);
+            assert_eq!(expected_model_size(spec.id), Some(spec.size_bytes));
+            assert_eq!(expected_sha256(spec.id), Some(spec.sha256));
+            let url = model_url(spec.id);
+            assert!(url.contains(spec.repo), "{}", spec.id);
+            assert!(url.ends_with(&format!("/{}?download=true", spec.filename)));
+        }
+    }
+
+    #[test]
+    fn english_models_force_english_language() {
+        assert_eq!(effective_language("small.en", "de"), "en");
+        assert_eq!(effective_language("distil-large-v3.5", "auto"), "en");
+        assert_eq!(effective_language("small", "de"), "de");
+        assert_eq!(effective_language("large-v3-turbo", "auto"), "auto");
+    }
+
+    #[test]
+    fn unknown_model_is_rejected() {
+        assert!(!is_supported("huge"));
+        assert_eq!(model_url("huge"), "");
+        assert_eq!(expected_model_size("huge"), None);
+        assert_eq!(expected_sha256("huge"), None);
     }
 }

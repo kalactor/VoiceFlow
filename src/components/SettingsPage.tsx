@@ -81,6 +81,10 @@ interface PendingConfirmation {
 
 interface ModelStatus {
   model_size: string;
+  label: string;
+  description: string;
+  english_only: boolean;
+  gpu_recommended: boolean;
   filename: string;
   downloaded: boolean;
   path: string | null;
@@ -152,11 +156,11 @@ function formatKeyCombo(e: React.KeyboardEvent): string | null {
   return parts.join("+");
 }
 
-const MODELS = [
-  { value: "tiny", label: "Tiny", desc: "Fastest, lower accuracy (~31 MB)" },
-  { value: "base", label: "Base", desc: "Balanced (default, ~57 MB)" },
-  { value: "small", label: "Small", desc: "Slower, higher accuracy (~181 MB)" },
-];
+function formatBytes(bytes: number | null): string | null {
+  if (!bytes) return null;
+  const mb = bytes / 1024 / 1024;
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
+}
 
 const THEMES = [
   { value: "system", label: "System" },
@@ -241,6 +245,7 @@ export default function SettingsPage({
   const [microphones, setMicrophones] = useState<MicrophoneInfo[]>([]);
   const [invokeError, setInvokeError] = useState<string | null>(null);
   const [modelStatus, setModelStatus] = useState<Record<string, ModelStatus>>({});
+  const [modelList, setModelList] = useState<ModelStatus[]>([]);
   const [downloadRequest, setDownloadRequest] = useState<{ model_size: string; at: number } | null>(
     null,
   );
@@ -282,9 +287,14 @@ export default function SettingsPage({
       .then((statuses) => {
         const next = Object.fromEntries(statuses.map((s) => [s.model_size, s]));
         setModelStatus(next);
+        setModelList(statuses);
       })
       .catch(console.error);
   }, []);
+
+  useEffect(() => {
+    refreshModelStatus();
+  }, [refreshModelStatus]);
 
   useEffect(() => {
     if (activeSection === "models") {
@@ -419,17 +429,10 @@ export default function SettingsPage({
 
   const startDownload = (size: string) => {
     setInvokeError(null);
-    setModelStatus((prev) => ({
-      ...prev,
-      [size]: {
-        model_size: size,
-        filename: `ggml-${size}-q5_1.bin`,
-        downloaded: false,
-        path: null,
-        url: prev[size]?.url ?? "",
-        expected_size: prev[size]?.expected_size ?? null,
-      },
-    }));
+    setModelStatus((prev) => {
+      const current = prev[size];
+      return current ? { ...prev, [size]: { ...current, downloaded: false } } : prev;
+    });
     setDownloadRequest({ model_size: size, at: Date.now() });
     if (downloadTimeoutRef.current) window.clearTimeout(downloadTimeoutRef.current);
     downloadTimeoutRef.current = window.setTimeout(() => {
@@ -821,8 +824,8 @@ export default function SettingsPage({
                   <div>
                     <h3 className="text-body-md font-medium text-on-surface">Paste method</h3>
                     <p className="text-caption text-on-surface-variant mt-0.5 mb-3">
-                      Which tool presses Ctrl+V after transcription. Auto picks
-                      wtype → dotool → ydotool on Wayland.
+                      Which tool presses Ctrl+V after transcription. Auto picks wtype → dotool →
+                      ydotool on Wayland.
                     </p>
                     <CustomSelect
                       label=""
@@ -857,17 +860,21 @@ export default function SettingsPage({
                 <CardHeading>Whisper Models</CardHeading>
 
                 <div className="space-y-2.5">
-                  {MODELS.map((model) => {
-                    const status = modelStatus[model.value];
+                  {modelList.length === 0 && (
+                    <p className="text-caption text-text-faint py-2">Loading models…</p>
+                  )}
+                  {modelList.map((model) => {
+                    const status = modelStatus[model.model_size] ?? model;
                     const rowDownload =
-                      activeDownload?.model_size === model.value ? activeDownload : null;
+                      activeDownload?.model_size === model.model_size ? activeDownload : null;
                     const downloadingThis = rowDownload !== null;
-                    const downloaded = status?.downloaded === true;
-                    const isActive = settings.model_size === model.value;
+                    const downloaded = status.downloaded === true;
+                    const isActive = settings.model_size === model.model_size;
+                    const sizeLabel = formatBytes(model.expected_size);
 
                     return (
                       <div
-                        key={model.value}
+                        key={model.model_size}
                         className="glass-regular rounded-xl p-3 space-y-2"
                         style={isActive ? { background: "var(--accent-soft)" } : undefined}
                       >
@@ -893,11 +900,19 @@ export default function SettingsPage({
                               />
                             )}
                             <div className="min-w-0">
-                              <h3
-                                className="text-body-md font-medium text-on-surface"
-                                style={{ textTransform: "capitalize" }}
-                              >
+                              <h3 className="text-body-md font-medium text-on-surface">
                                 {model.label}
+                                {model.gpu_recommended && (
+                                  <span
+                                    className="ml-2 text-[10px] font-semibold uppercase tracking-wide align-middle px-1.5 py-0.5 rounded"
+                                    style={{
+                                      color: "var(--text-secondary)",
+                                      background: "var(--bg-surface-hover)",
+                                    }}
+                                  >
+                                    GPU
+                                  </span>
+                                )}
                                 {isActive && (
                                   <span
                                     className="ml-2 text-label-bold"
@@ -908,10 +923,11 @@ export default function SettingsPage({
                                 )}
                               </h3>
                               <p
-                                className="text-caption truncate"
+                                className="text-caption leading-snug"
                                 style={{ color: "var(--text-faint)" }}
                               >
-                                {model.desc}
+                                {model.description}
+                                {sizeLabel ? ` · ${sizeLabel}` : ""}
                               </p>
                             </div>
                           </div>
@@ -922,7 +938,7 @@ export default function SettingsPage({
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    setSettings((s) => ({ ...s, model_size: model.value }))
+                                    setSettings((s) => ({ ...s, model_size: model.model_size }))
                                   }
                                   className="text-[12px] font-semibold px-3 py-1.5 rounded-lg transition no-drag hover:brightness-110"
                                   style={{
@@ -943,21 +959,21 @@ export default function SettingsPage({
                             ) : (
                               <button
                                 type="button"
-                                onClick={() => triggerDownload(model.value)}
-                                disabled={isDownloading || isRequesting(model.value)}
+                                onClick={() => triggerDownload(model.model_size)}
+                                disabled={isDownloading || isRequesting(model.model_size)}
                                 className="text-[12px] font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition no-drag disabled:opacity-40"
                                 style={{
                                   color:
-                                    isDownloading || isRequesting(model.value)
+                                    isDownloading || isRequesting(model.model_size)
                                       ? "var(--text-secondary)"
                                       : "#ffffff",
                                   background:
-                                    isDownloading || isRequesting(model.value)
+                                    isDownloading || isRequesting(model.model_size)
                                       ? "var(--bg-elevated)"
                                       : "var(--accent)",
                                 }}
                               >
-                                {isRequesting(model.value) ? (
+                                {isRequesting(model.model_size) ? (
                                   <>
                                     <Loader2 size={12} className="animate-spin" />
                                     Requesting…
@@ -1303,7 +1319,9 @@ export default function SettingsPage({
                 id="confirm-download-title"
                 className="text-sm font-semibold mb-2 text-on-surface"
               >
-                Download {confirmDownload.model_size} model?
+                Download{" "}
+                {modelStatus[confirmDownload.model_size]?.label ?? confirmDownload.model_size}{" "}
+                model?
               </h3>
               <p className="text-xs leading-relaxed text-on-surface-variant">
                 This will download approximately{" "}

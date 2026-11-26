@@ -310,7 +310,7 @@ pub fn transcribe_with_ctx(
     // Skip token-level timestamps — saves ~10% compute.
     params.set_token_timestamps(false);
 
-    tracing::info!(n_threads, "whisper: using {} threads", n_threads);
+    tracing::info!(n_threads, language, "whisper: using {} threads", n_threads);
 
     let mut state = ctx.create_state().map_err(|e| format!("State error: {e}"))?;
 

@@ -1,7 +1,8 @@
 //! Transcription benchmark harness: same audio × N runs → timing stats.
 //!
-//! Covers every model (tiny / base / small) on both CPU and GPU builds so
-//! results are directly comparable:
+//! Covers the bundled model names (tiny / base / small) and any GGML model
+//! passed by path, on both CPU and GPU builds so results are directly
+//! comparable:
 //!
 //! ```powershell
 //! # CPU
@@ -12,7 +13,8 @@
 //!
 //! Args: `bench [model|path] [seconds] [iters] [--wav <file>]`
 //!   - model: `tiny`, `base`, `small` (resolves the `Q5_1` file like the app
-//!     does) or an explicit path to a `.bin` model file.
+//!     does) or an explicit path to any GGML `.bin` model file
+//!     (`small.en`, large models, distil, …).
 //!   - seconds: synthetic audio length (default 4). Ignored with `--wav`.
 //!   - iters: timed runs after 1 warmup run (default 10, max 50).
 //!   - `--wav <file>`: transcribe a real 16-bit PCM WAV instead of the

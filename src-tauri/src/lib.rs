@@ -293,6 +293,15 @@ fn migrate_settings(mut settings: AppSettings) -> AppSettings {
     match settings.recording_mode {
         RecordingMode::Hold | RecordingMode::Toggle => {}
     }
+    // Fall back to the default model if settings reference a model this
+    // build no longer ships (e.g. after a downgrade).
+    if !models::is_supported(&settings.model_size) {
+        tracing::warn!(
+            model_size = %settings.model_size,
+            "Unknown model in settings, falling back to base"
+        );
+        settings.model_size = "base".to_string();
+    }
     settings
 }
 
@@ -366,11 +375,11 @@ fn set_settings(
     // when two concurrent set_settings calls race.
     let _guard = SETTINGS_GUARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    if !models::SUPPORTED_MODEL_SIZES.contains(&settings.model_size.as_str()) {
+    if !models::is_supported(&settings.model_size) {
         return Err(format!(
             "Unsupported model size '{}'. Supported: {}",
             settings.model_size,
-            models::SUPPORTED_MODEL_SIZES.join(", ")
+            models::supported_ids().join(", ")
         ));
     }
     // Validate language code to prevent panics in whisper_rs.
@@ -459,6 +468,10 @@ fn cancel_transcription() {
 #[derive(serde::Serialize)]
 struct ModelStatus {
     model_size: String,
+    label: String,
+    description: String,
+    english_only: bool,
+    gpu_recommended: bool,
     filename: String,
     downloaded: bool,
     path: Option<String>,
@@ -468,17 +481,21 @@ struct ModelStatus {
 
 #[tauri::command]
 fn get_model_status(app: tauri::AppHandle) -> Vec<ModelStatus> {
-    models::SUPPORTED_MODEL_SIZES
+    models::MODELS
         .iter()
-        .map(|size| {
-            let path = models::find_model(&app, size);
+        .map(|spec| {
+            let path = models::find_model(&app, spec.id);
             ModelStatus {
-                model_size: (*size).to_string(),
-                filename: models::model_filename(size),
+                model_size: spec.id.to_string(),
+                label: spec.label.to_string(),
+                description: spec.description.to_string(),
+                english_only: spec.english_only,
+                gpu_recommended: spec.gpu_recommended,
+                filename: spec.filename.to_string(),
                 downloaded: path.is_some(),
                 path: path.map(|p| p.display().to_string()),
-                url: models::model_url(size),
-                expected_size: models::expected_model_size(size),
+                url: models::model_url(spec.id),
+                expected_size: Some(spec.size_bytes),
             }
         })
         .collect()
@@ -488,10 +505,10 @@ fn get_model_status(app: tauri::AppHandle) -> Vec<ModelStatus> {
 #[allow(non_snake_case)]
 fn download_model(app: tauri::AppHandle, modelSize: String) -> Result<(), String> {
     let model_size = modelSize;
-    if !models::SUPPORTED_MODEL_SIZES.contains(&model_size.as_str()) {
+    if !models::is_supported(&model_size) {
         return Err(format!(
             "Unsupported model size '{model_size}'. Supported: {}",
-            models::SUPPORTED_MODEL_SIZES.join(", ")
+            models::supported_ids().join(", ")
         ));
     }
     tracing::info!("download_model command invoked for {}", model_size);
@@ -574,6 +591,15 @@ fn preload_model(
         return Ok("Model already loaded".to_string());
     }
 
+    // Drop the previous context first so two large models never occupy GPU
+    // memory at the same time during a switch.
+    *cache = None;
+
+    tracing::info!(
+        model = %settings.model_size,
+        path = %model_path.display(),
+        "whisper: preloading model"
+    );
     let ctx = whisper_rs::WhisperContext::new_with_params(
         &model_path,
         whisper_context_params(),
@@ -985,6 +1011,14 @@ fn do_recording(app: tauri::AppHandle) {
             let mut cache = ctx_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let needs_reload = cache.as_ref().map_or(true, |c| c.model_path != model_path);
             if needs_reload {
+                // Free the old model before allocating the new one — on a
+                // 6 GB GPU a large-to-large switch could otherwise OOM.
+                *cache = None;
+                tracing::info!(
+                    model = %settings.model_size,
+                    path = %model_path.display(),
+                    "whisper: loading model"
+                );
                 match whisper_rs::WhisperContext::new_with_params(
                     &model_path,
                     whisper_context_params(),
@@ -1004,8 +1038,10 @@ fn do_recording(app: tauri::AppHandle) {
                     }
                 }
             }
+            // English-only checkpoints ignore the language setting.
+            let language = models::effective_language(&settings.model_size, &settings.language);
             match cache.as_ref() {
-                Some(c) => audio::transcribe_with_ctx(&audio_data, sample_rate, &c.ctx, &settings.language),
+                Some(c) => audio::transcribe_with_ctx(&audio_data, sample_rate, &c.ctx, language),
                 None => Err("Model cache is empty".to_string()),
             }
         };

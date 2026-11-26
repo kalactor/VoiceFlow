@@ -27,7 +27,7 @@ A fast, lightweight desktop voice dictation utility built with **Tauri v2**, **R
 - **Quantized models** — downloads optimized Q5\_1 GGML models by default (~2× faster CPU inference, ~40% smaller)
 - **Flash attention** — reduced memory bandwidth usage on both CPU and GPU
 - **Multi-threaded inference** — automatically uses all available CPU cores
-- **Model management UI** — download, monitor, and switch between Whisper models (tiny / base / small)
+- **Model management UI** — download, monitor, and switch between Whisper models, from tiny up to large-v3-turbo and Distil-Whisper
 - **Auto-paste** — optionally injects transcript into the active window via clipboard
 - **System tray app** — runs silently in background, settings accessible from tray
 - **Recording overlay** — small always-on-top indicator while recording
@@ -462,7 +462,7 @@ Accessible from the system tray icon. Configurable options:
 
 | Setting | Description | Default |
 |---------|-------------|---------|
-| Model size | tiny / base / small (download from Settings) | `base` |
+| Model size | tiny / base / small / English variants / large-v3-turbo / large-v3 / distil-large-v3.5 (download from Settings) | `base` |
 | Language | Transcription language or auto-detect | `en` |
 | Microphone | Capture device; Bluetooth headsets work via “Default microphone” | system default |
 | Recording mode | Hold to talk, or press once to start and again to stop | Hold |
@@ -478,15 +478,30 @@ Settings persist to `settings.json` in the OS app data directory with versioned 
 
 ## Model Downloads
 
-Models are downloaded from [huggingface.co/ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp):
+Models are downloaded on demand from Hugging Face:
 
-| Model | Filename | Size | Speed |
+| Model | Filename | Size | Notes |
 |-------|----------|------|-------|
-| tiny | `ggml-tiny-q5_1.bin` | ~31 MB | Fastest |
-| base | `ggml-base-q5_1.bin` | ~57 MB | Balanced |
-| small | `ggml-small-q5_1.bin` | ~181 MB | Most accurate |
+| tiny | `ggml-tiny-q5_1.bin` | 31 MB | Fastest, multilingual |
+| base | `ggml-base-q5_1.bin` | 57 MB | Balanced default, multilingual |
+| small | `ggml-small-q5_1.bin` | 181 MB | Higher accuracy, multilingual |
+| base.en | `ggml-base.en-q5_1.bin` | 57 MB | English-only, better than base |
+| small.en | `ggml-small.en-q5_1.bin` | 181 MB | English-only, best CPU accuracy |
+| large-v3-turbo | `ggml-large-v3-turbo-q5_0.bin` | 547 MB | Near large-v3 accuracy, ~8× faster decoder |
+| large-v3 | `ggml-large-v3-q5_0.bin` | 1.0 GB | Highest multilingual accuracy |
+| distil-large-v3.5 | `ggml-model.bin` | 1.4 GB | English-only, large-model accuracy with a 2-layer decoder |
 
-Legacy FP16 models (`ggml-base.bin`, etc.) are also detected if already downloaded. The app prefers quantized models when both exist.
+The large models fit in 6 GB of VRAM, but need a CUDA or Metal build to run
+fast enough for dictation. On a CPU-only build, stay with `small`,
+`small.en`, or smaller. Models marked English-only always transcribe as
+English, regardless of the Language setting. `distil-large-v3.5` comes from
+[distil-whisper/distil-large-v3.5-ggml](https://huggingface.co/distil-whisper/distil-large-v3.5-ggml);
+the rest come from
+[ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp).
+
+Legacy FP16 files (`ggml-base.bin`, etc.) are still detected for tiny, base,
+and small if already downloaded. The app prefers the quantized file when both
+exist.
 
 A download confirmation dialog appears for models larger than 50 MB. Model
 downloads are verified against known sizes/checksums and can be cancelled
@@ -816,7 +831,7 @@ The Settings window hides on close instead of being destroyed. Reopen from the s
 
 ### Model is not detected
 
-Model status refreshes automatically. Ensure the file is in the app data models directory. Both quantized (`ggml-base-q5_1.bin`) and FP16 (`ggml-base.bin`) filenames are searched.
+Model status refreshes automatically. Ensure the file is in the app data models directory and uses the exact filename from the table above (`ggml-base-q5_1.bin`, `ggml-large-v3-turbo-q5_0.bin`, …). Legacy FP16 files are searched only for tiny, base, and small.
 
 ### Microphone list
 
