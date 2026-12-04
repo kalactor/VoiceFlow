@@ -131,25 +131,26 @@ jobs:
           VARIANT: ${{ matrix.variant }}
         run: |
           set -euo pipefail
-          mkdir -p dist
+          # Do not stage into dist/: that is Vite's frontend output directory.
+          mkdir -p upload
 
           for f in src-tauri/target/release/bundle/nsis/*-setup.exe; do
-            cp "$f" "dist/VoiceFlow_${VERSION}_x64-${VARIANT}-setup.exe"
+            cp "$f" "upload/VoiceFlow_${VERSION}_x64-${VARIANT}-setup.exe"
           done
           for f in src-tauri/target/release/bundle/msi/*.msi; do
             base="$(basename "$f" .msi)"
             base="${base%_en-US}"
-            cp "$f" "dist/${base}-${VARIANT}.msi"
+            cp "$f" "upload/${base}-${VARIANT}.msi"
           done
           cp src-tauri/target/release/voiceflow-tauri.exe \
-            "dist/voiceflow-tauri-windows-x64-${VARIANT}.exe"
+            "upload/voiceflow-tauri-windows-x64-${VARIANT}.exe"
 
-          ls -lh dist
+          ls -lh upload
 
       - uses: actions/upload-artifact@v4
         with:
           name: VoiceFlow-windows-${{ matrix.variant }}
-          path: dist/*
+          path: upload/*
           if-no-files-found: error
 
   linux:
@@ -273,21 +274,22 @@ jobs:
           VARIANT: ${{ matrix.variant }}
         run: |
           set -euo pipefail
-          mkdir -p dist
+          # Do not stage into dist/: that is Vite's frontend output directory.
+          mkdir -p upload
           cp src-tauri/target/release/bundle/deb/*.deb \
-            "dist/VoiceFlow_${VERSION}_amd64-${VARIANT}.deb"
+            "upload/VoiceFlow_${VERSION}_amd64-${VARIANT}.deb"
           cp src-tauri/target/release/bundle/rpm/*.rpm \
-            "dist/VoiceFlow-${VERSION}-1.x86_64-${VARIANT}.rpm"
+            "upload/VoiceFlow-${VERSION}-1.x86_64-${VARIANT}.rpm"
           cp src-tauri/target/release/bundle/appimage/*.AppImage \
-            "dist/VoiceFlow_${VERSION}_amd64-${VARIANT}.AppImage"
+            "upload/VoiceFlow_${VERSION}_amd64-${VARIANT}.AppImage"
           cp src-tauri/target/release/voiceflow-tauri \
-            "dist/voiceflow-tauri-linux-x86_64-${VARIANT}"
-          ls -lh dist
+            "upload/voiceflow-tauri-linux-x86_64-${VARIANT}"
+          ls -lh upload
 
       - uses: actions/upload-artifact@v4
         with:
           name: VoiceFlow-linux-${{ matrix.variant }}
-          path: dist/*
+          path: upload/*
           if-no-files-found: error
 
   arch:
@@ -397,6 +399,16 @@ jobs:
           cd dist
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
+
+      - name: Remove stale release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Re-runs must publish exactly the assets from this run, not leftovers
+          # from an earlier attempt.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release delete "$GITHUB_REF_NAME" --yes
+          fi
 
       - uses: softprops/action-gh-release@v2
         with:
