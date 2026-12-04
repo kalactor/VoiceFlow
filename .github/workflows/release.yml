@@ -228,7 +228,7 @@ jobs:
           # The action prefixes sub-packages with "cuda-" and versions them
           # by toolkit version. CUDA 13.2's cuBLAS packages use the separate
           # libcublas-13-2/libcublas-dev-13-2 names, so install them below.
-          sub-packages: '["nvcc","cudart","cudart_dev","driver_dev","cccl"]'
+          sub-packages: '["nvcc","cudart","cudart-dev","driver-dev","cccl"]'
           log-file-suffix: linux-cuda.txt
 
       - name: Install cuBLAS runtime and headers
