@@ -171,16 +171,18 @@ release contains CPU and NVIDIA CUDA builds for all supported formats:
 | Fedora / RHEL x64 | `.rpm` (dependency-checked in a clean Fedora container) | same |
 | Arch Linux x64 | binary `voiceflow-*.pkg.tar.zst` | binary `voiceflow-cuda-*.pkg.tar.zst` |
 
-Local builds are collected under `release/` (ignored by git). Build all Linux
-artifacts (Debian, RPM, AppImage, Arch packages, checksums) in one pass:
+Local builds are collected under `release/` (ignored by git). Build the Linux
+packages (Debian, RPM, Arch, checksums) in one pass:
 
 ```bash
 npm run build:linux:release
 ```
 
 The script builds CPU first, packages it, then rebuilds with the `cuda`
-feature and packages the GPU variant. CUDA builds require `nvcc`; see
-[GPU support with CUDA](#gpu-support-with-cuda-nvidia-gpu-acceleration).
+feature and packages the GPU variant. AppImages are built by CI on Ubuntu
+22.04; the local script skips them on Arch because linuxdeploy's GTK plugin
+does not support current Arch's gdk-pixbuf layout. CUDA builds require `nvcc`;
+see [GPU support with CUDA](#gpu-support-with-cuda-nvidia-gpu-acceleration).
 
 Build Windows installers on a Windows host:
 
