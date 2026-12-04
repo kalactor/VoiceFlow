@@ -53,7 +53,7 @@ for dir in "$root"/release/linux-cpu "$root"/release/linux-cuda \
   (
     cd "$dir"
     rm -f SHA256SUMS
-    find . -maxdepth 1 -type f -printf '%P\0' | sort -z | xargs -0 sha256sum > SHA256SUMS
+    find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\0' | sort -z | xargs -0 sha256sum > SHA256SUMS
   )
 done
 

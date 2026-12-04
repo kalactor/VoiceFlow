@@ -627,7 +627,7 @@ Apple Silicon users can optionally enable Metal GPU inference later (see
 sudo pacman -S --needed base-devel cmake clang pkgconf openssl nodejs npm rust
 
 # Tauri v2 / WebKitGTK runtime + build headers
-sudo pacman -S --needed webkit2gtk-4.1 gtk3 libayatana-appindicator librsvg
+sudo pacman -S --needed webkit2gtk-4.1 gtk3 libayatana-appindicator librsvg alsa-lib
 ```
 
 #### Linux — Ubuntu / Debian
@@ -636,7 +636,7 @@ sudo pacman -S --needed webkit2gtk-4.1 gtk3 libayatana-appindicator librsvg
 sudo apt update
 sudo apt install -y build-essential cmake clang libclang-dev curl file \
   libssl-dev pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
-  libayatana-appindicator3-dev librsvg2-dev
+  libayatana-appindicator3-dev librsvg2-dev libasound2-dev
 
 # Node 18+ (Ubuntu 22.04's apt Node is too old):
 curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
@@ -654,7 +654,7 @@ releases, upgrade or use the Tauri prerequisites guide.
 ```bash
 sudo dnf install -y gcc-c++ make cmake clang clang-devel \
   pkgconf-pkg-config openssl-devel webkit2gtk4.1-devel gtk3-devel \
-  libappindicator-gtk3-devel librsvg2-devel nodejs npm
+  libappindicator-gtk3-devel librsvg2-devel alsa-lib-devel nodejs npm
 
 # Rust
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh

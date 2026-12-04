@@ -14,6 +14,7 @@ depends=(
   'gtk3'
   'libappindicator'
   'librsvg'
+  'alsa-lib'
   'openssl'
   'hicolor-icon-theme'
 )
