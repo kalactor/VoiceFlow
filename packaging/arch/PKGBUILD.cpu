@@ -1,0 +1,40 @@
+# Maintainer: VoiceFlow <noreply@voiceflow.local>
+# Binary package built from the release artifact produced by build.sh.
+# For a source build, see README.md ("Building release artifacts").
+
+pkgname=voiceflow
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Fast local voice dictation powered by Whisper (CPU build)"
+arch=('x86_64')
+url="https://github.com/kalactor/VoiceFlow"
+license=('custom:proprietary')
+depends=(
+  'webkit2gtk-4.1'
+  'gtk3'
+  'libappindicator'
+  'librsvg'
+  'openssl'
+  'hicolor-icon-theme'
+)
+optdepends=(
+  'wl-clipboard: clipboard integration on Wayland'
+  'wtype: text injection on wlroots compositors'
+  'ydotool: text injection on Wayland and X11'
+  'xdg-desktop-portal: global hotkeys on Wayland'
+)
+conflicts=('voiceflow-cuda')
+provides=('voiceflow')
+options=('!debug')
+source=("voiceflow-${pkgver}-x86_64.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  install -Dm755 "$srcdir/voiceflow-tauri" "$pkgdir/usr/bin/voiceflow-tauri"
+  ln -s voiceflow-tauri "$pkgdir/usr/bin/voiceflow"
+
+  install -Dm644 "$srcdir/voiceflow.desktop" \
+    "$pkgdir/usr/share/applications/voiceflow.desktop"
+  install -Dm644 "$srcdir/voiceflow-tauri.png" \
+    "$pkgdir/usr/share/icons/hicolor/128x128/apps/voiceflow-tauri.png"
+}

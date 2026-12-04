@@ -160,17 +160,55 @@ Accessibility permission for auto-paste — see [macOS](#macos).
 
 ### Packaged builds
 
-There are no published downloads yet — build a package locally with
-`npm run tauri build`:
+Release artifacts are built locally and collected under `release/` (ignored by
+git). CPU builds need no GPU toolkit; CUDA builds target NVIDIA GPUs.
 
-| OS | Artifact |
-|----|----------|
-| Windows | `src-tauri/target/release/bundle/nsis/VoiceFlow_<version>_x64-setup.exe` and `bundle/msi/*.msi` |
-| macOS | `src-tauri/target/release/bundle/macos/VoiceFlow.app` |
-| Linux | release binary at `src-tauri/target/release/voiceflow-tauri` (no packaged installer yet) |
+| OS | CPU | NVIDIA CUDA |
+|----|-----|-------------|
+| Windows 10/11 x64 | `release/windows-cpu/VoiceFlow_<version>_x64-cpu-setup.exe` | `release/windows-cuda/...-cuda-setup.exe` (built on Windows / CI) |
+| Debian / Ubuntu x64 | `release/linux-cpu/VoiceFlow_<version>_amd64-cpu.deb` | `release/linux-cuda/...-cuda.deb` |
+| Arch Linux x64 | `release/arch-cpu/voiceflow-<version>-1-x86_64.pkg.tar.zst` | `release/arch-cuda/voiceflow-cuda-<version>-1-x86_64.pkg.tar.zst` |
 
-Build instructions and prerequisites are in
+Build all Linux artifacts (Debian/RPM packages, Arch packages, checksums) in
+one pass:
+
+```bash
+npm run build:linux:release
+```
+
+The script builds CPU first, packages it, then rebuilds with the `cuda`
+feature and packages the GPU variant. CUDA builds require `nvcc`; see
+[GPU support with CUDA](#gpu-support-with-cuda-nvidia-gpu-acceleration).
+
+Build Windows installers on a Windows host:
+
+```powershell
+npm run build:windows:cpu
+npm run build:windows:cuda
+```
+
+The Windows CUDA build must run on Windows because NVIDIA's toolkit does not
+cross-compile to Windows from Linux. The
+[`release.yml`](.github/workflows/release.yml) workflow builds both Windows
+variants on GitHub Actions; run it manually or push a `v*` tag.
+
+Install the Linux packages with:
+
+```bash
+# Debian / Ubuntu
+sudo apt install ./VoiceFlow_<version>_amd64-cpu.deb
+
+# Arch Linux
+sudo pacman -U voiceflow-<version>-1-x86_64.pkg.tar.zst
+```
+
+The Arch `voiceflow-cuda` package depends on `cuda`. For the Debian CUDA
+package, install the NVIDIA driver and CUDA 13 runtime (cuBLAS) from NVIDIA
+first; the CPU packages have no CUDA dependency. Windows installers are not
+code-signed, so SmartScreen may show a warning on first launch. Build
+instructions and prerequisites are in
 [Development setup](#development-setup).
+
 
 ## Linux / Wayland
 
@@ -634,19 +672,34 @@ The equivalent direct invocation is `npm run tauri -- dev`.
 ### 4. Build a release
 
 CPU-only builds work on Windows, Linux, and macOS with no GPU toolkit
-(multi-threaded OpenMP inference):
+(multi-threaded OpenMP inference). Use the per-platform scripts:
 
 ```bash
-npm run tauri build
+# Linux: Debian/RPM
+npm run build:linux:cpu
+npm run build:linux:cuda
+
+# Linux: native Arch packages (build the matching binary first)
+npm run build:arch:cpu
+npm run build:arch:cuda
+
+# All Linux artifacts, checksums included
+npm run build:linux:release
 ```
 
-Artifacts:
+```powershell
+# Windows: NSIS setup .exe
+npm run build:windows:cpu
+npm run build:windows:cuda
+```
 
-| OS | Output |
-|----|--------|
-| Windows | `src-tauri/target/release/bundle/nsis/*-setup.exe`, `bundle/msi/*.msi` |
-| macOS | `src-tauri/target/release/bundle/macos/VoiceFlow.app` |
-| Linux | `src-tauri/target/release/voiceflow-tauri` (add `deb`/`rpm`/`appimage` to `bundle.targets` for packages) |
+Outputs:
+
+| OS | CPU output | CUDA output |
+|----|------------|-------------|
+| Windows | `src-tauri/target/release/bundle/nsis/*-setup.exe` | same path, built with `--features cuda` |
+| Linux | `src-tauri/target/release/bundle/deb/*.deb` | same path, plus `bundle/rpm/*.rpm` |
+| Arch | `release/arch-cpu/*.pkg.tar.zst` | `release/arch-cuda/*.pkg.tar.zst` |
 
 Add `--features cuda` (Windows/Linux + NVIDIA) or `--features metal`
 (macOS Apple Silicon) for GPU inference — see the next section.

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Categories=Utility;AudioVideo;
+Comment=VoiceFlow - local voice dictation
+Exec=voiceflow-tauri
+StartupWMClass=voiceflow-tauri
+Icon=voiceflow-tauri
+Name=VoiceFlow
+Terminal=false
+Type=Application
