@@ -124,7 +124,7 @@ voiceflow-tauri/
 
 | Platform | Status | Notes |
 |----------|--------|-------|
-| Windows 10/11 (x64) | Supported | NSIS installer / MSI; WebView2 runtime |
+| Windows 10/11 (x64) | Supported | NSIS installer / MSI; WebView2 runtime and VC++ 2015–2022 x64 redistributable |
 | macOS 11+ (Intel / Apple Silicon) | Supported | `.app` bundle; Accessibility permission for auto-paste |
 | Linux X11 | Supported | built-in hotkey + paste, no extra helpers |
 | Linux Wayland — Hyprland / Sway / wlroots | Supported | portal hotkey, `wtype` paste, Hyprland window rule |
@@ -205,9 +205,10 @@ sudo pacman -U voiceflow-<version>-1-x86_64.pkg.tar.zst
 The Arch `voiceflow-cuda` package depends on `cuda`. For the Debian CUDA
 package, install the NVIDIA driver and CUDA 13 runtime (cuBLAS) from NVIDIA
 first; the CPU packages have no CUDA dependency. Windows installers are not
-code-signed, so SmartScreen may show a warning on first launch. Build
-instructions and prerequisites are in
-[Development setup](#development-setup).
+code-signed, so SmartScreen may show a warning on first launch. The Windows
+build uses the WebView2 Runtime (bootstrapped by the installer) and the
+Microsoft Visual C++ 2015–2022 Redistributable (x64). Build instructions and
+prerequisites are in [Development setup](#development-setup).
 
 
 ## Linux / Wayland
