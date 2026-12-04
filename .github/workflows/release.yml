@@ -170,6 +170,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The full CUDA 13.2 toolkit plus a Tauri release build does not fit on
+      # a stock ubuntu-22.04 runner. Remove the preinstalled SDKs first; keep
+      # swap enabled so parallel nvcc jobs do not run out of memory.
+      - name: Free disk space for CUDA build
+        if: matrix.variant == 'cuda'
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          tool-cache: false
+          swap-storage: false
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -210,10 +225,24 @@ jobs:
         with:
           cuda: "13.2.0"
           method: network
+          # The action prefixes sub-packages with "cuda-" and versions them
+          # by toolkit version. CUDA 13.2's cuBLAS packages use the separate
+          # libcublas-13-2/libcublas-dev-13-2 names, so install them below.
+          sub-packages: '["nvcc","cudart","cudart_dev","driver_dev","cccl"]'
           log-file-suffix: linux-cuda.txt
+
+      - name: Install cuBLAS runtime and headers
+        if: matrix.variant == 'cuda'
+        run: |
+          sudo apt-get install -y libcublas-13-2 libcublas-dev-13-2
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
 
       - name: Install frontend dependencies
         run: npm ci
+
+      - name: Show disk space before build
+        run: df -h
 
       - name: Build Debian, RPM, and AppImage packages
         run: npm run tauri build -- --bundles deb,rpm,appimage ${{ matrix.features }}
