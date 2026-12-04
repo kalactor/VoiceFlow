@@ -215,10 +215,10 @@ chmod +x VoiceFlow_<version>_amd64-cpu.AppImage
 ```
 
 Use the matching `-cuda` file for the GPU build. The Arch `voiceflow-cuda`
-package depends on `cuda`. For the Debian, RPM, and AppImage CUDA builds,
-install the NVIDIA driver and CUDA 13 runtime (cuBLAS) from NVIDIA first; the
-CPU packages have no CUDA dependency. AppImages use FUSE; if FUSE is
-unavailable, run the AppImage with `--appimage-extract-and-run`. Windows
+package depends on `cuda`. For the Windows, Debian, RPM, and AppImage CUDA
+builds, install the NVIDIA driver and CUDA 13 runtime (cuBLAS) from NVIDIA
+first; the CPU packages have no CUDA dependency. AppImages use FUSE; if FUSE
+is unavailable, run the AppImage with `--appimage-extract-and-run`. Windows
 installers are not code-signed, so SmartScreen may show a warning on first
 launch. The Windows build uses the WebView2 Runtime (bootstrapped by the
 installer) and the Microsoft Visual C++ 2015–2022 Redistributable (x64). Build
