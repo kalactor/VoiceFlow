@@ -160,17 +160,19 @@ Accessibility permission for auto-paste — see [macOS](#macos).
 
 ### Packaged builds
 
-Release artifacts are built locally and collected under `release/` (ignored by
-git). CPU builds need no GPU toolkit; CUDA builds target NVIDIA GPUs.
+Tagged releases (`v*`) are built and published automatically by
+[`release.yml`](.github/workflows/release.yml) on GitHub Actions. Every
+release contains CPU and NVIDIA CUDA builds for all supported formats:
 
 | OS | CPU | NVIDIA CUDA |
 |----|-----|-------------|
-| Windows 10/11 x64 | `release/windows-cpu/VoiceFlow_<version>_x64-cpu-setup.exe` | `release/windows-cuda/...-cuda-setup.exe` (built on Windows / CI) |
-| Debian / Ubuntu x64 | `release/linux-cpu/VoiceFlow_<version>_amd64-cpu.deb` | `release/linux-cuda/...-cuda.deb` |
-| Arch Linux x64 | `release/arch-cpu/voiceflow-<version>-1-x86_64.pkg.tar.zst` | `release/arch-cuda/voiceflow-cuda-<version>-1-x86_64.pkg.tar.zst` |
+| Windows 10/11 x64 | NSIS `.exe`, `.msi`, portable `.exe` | same, built on a Windows runner |
+| Debian / Ubuntu x64 | `.deb`, AppImage | same |
+| Fedora / RHEL x64 | `.rpm` (dependency-checked in a clean Fedora container) | same |
+| Arch Linux x64 | binary `voiceflow-*.pkg.tar.zst` | binary `voiceflow-cuda-*.pkg.tar.zst` |
 
-Build all Linux artifacts (Debian/RPM packages, Arch packages, checksums) in
-one pass:
+Local builds are collected under `release/` (ignored by git). Build all Linux
+artifacts (Debian, RPM, AppImage, Arch packages, checksums) in one pass:
 
 ```bash
 npm run build:linux:release
@@ -190,25 +192,36 @@ npm run build:windows:cuda
 The Windows CUDA build must run on Windows because NVIDIA's toolkit does not
 cross-compile to Windows from Linux. The
 [`release.yml`](.github/workflows/release.yml) workflow builds both Windows
-variants on GitHub Actions; run it manually or push a `v*` tag.
+variants on GitHub Actions; push a `v*` tag to publish a release, or run the
+workflow manually to build artifacts without publishing.
 
-Install the Linux packages with:
+Install the packages with:
 
 ```bash
 # Debian / Ubuntu
 sudo apt install ./VoiceFlow_<version>_amd64-cpu.deb
 
+# Fedora / RHEL
+sudo dnf install ./VoiceFlow-<version>-1.x86_64-cpu.rpm
+
 # Arch Linux
 sudo pacman -U voiceflow-<version>-1-x86_64.pkg.tar.zst
+
+# AppImage (no install)
+chmod +x VoiceFlow_<version>_amd64-cpu.AppImage
+./VoiceFlow_<version>_amd64-cpu.AppImage
 ```
 
-The Arch `voiceflow-cuda` package depends on `cuda`. For the Debian CUDA
-package, install the NVIDIA driver and CUDA 13 runtime (cuBLAS) from NVIDIA
-first; the CPU packages have no CUDA dependency. Windows installers are not
-code-signed, so SmartScreen may show a warning on first launch. The Windows
-build uses the WebView2 Runtime (bootstrapped by the installer) and the
-Microsoft Visual C++ 2015–2022 Redistributable (x64). Build instructions and
-prerequisites are in [Development setup](#development-setup).
+Use the matching `-cuda` file for the GPU build. The Arch `voiceflow-cuda`
+package depends on `cuda`. For the Debian, RPM, and AppImage CUDA builds,
+install the NVIDIA driver and CUDA 13 runtime (cuBLAS) from NVIDIA first; the
+CPU packages have no CUDA dependency. AppImages use FUSE; if FUSE is
+unavailable, run the AppImage with `--appimage-extract-and-run`. Windows
+installers are not code-signed, so SmartScreen may show a warning on first
+launch. The Windows build uses the WebView2 Runtime (bootstrapped by the
+installer) and the Microsoft Visual C++ 2015–2022 Redistributable (x64). Build
+instructions and prerequisites are in
+[Development setup](#development-setup).
 
 
 ## Linux / Wayland
@@ -676,7 +689,7 @@ CPU-only builds work on Windows, Linux, and macOS with no GPU toolkit
 (multi-threaded OpenMP inference). Use the per-platform scripts:
 
 ```bash
-# Linux: Debian/RPM
+# Linux: Debian, RPM, AppImage
 npm run build:linux:cpu
 npm run build:linux:cuda
 
@@ -689,7 +702,7 @@ npm run build:linux:release
 ```
 
 ```powershell
-# Windows: NSIS setup .exe
+# Windows: NSIS setup .exe and MSI
 npm run build:windows:cpu
 npm run build:windows:cuda
 ```
@@ -698,9 +711,14 @@ Outputs:
 
 | OS | CPU output | CUDA output |
 |----|------------|-------------|
-| Windows | `src-tauri/target/release/bundle/nsis/*-setup.exe` | same path, built with `--features cuda` |
-| Linux | `src-tauri/target/release/bundle/deb/*.deb` | same path, plus `bundle/rpm/*.rpm` |
+| Windows | `src-tauri/target/release/bundle/nsis/*-setup.exe`, `bundle/msi/*.msi` | same paths, built with `--features cuda` |
+| Linux | `bundle/deb/*.deb`, `bundle/rpm/*.rpm`, `bundle/appimage/*.AppImage` | same paths, built with `--features cuda` |
 | Arch | `release/arch-cpu/*.pkg.tar.zst` | `release/arch-cuda/*.pkg.tar.zst` |
+
+The CI release workflow performs the same builds on `windows-2022` and
+`ubuntu-22.04`, repackages the Linux binaries as Arch packages in a clean
+Arch container, and installs the CPU RPM in a clean Fedora container to verify
+its dependencies.
 
 Add `--features cuda` (Windows/Linux + NVIDIA) or `--features metal`
 (macOS Apple Silicon) for GPU inference — see the next section.

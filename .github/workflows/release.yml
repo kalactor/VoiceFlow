@@ -1,9 +1,17 @@
 name: Release artifacts
 
-# Builds CPU and CUDA installers on real Windows and Linux runners.
-# Cross-compiling the CUDA build from Linux is not supported by NVIDIA's
-# toolchain, so Windows GPU installers must be produced on a Windows host
-# (this workflow or a local Windows machine).
+# Builds every supported distribution on a tag push and publishes it as a
+# GitHub release. Run manually from the Actions tab to build artifacts without
+# publishing.
+#
+#   Windows: NSIS .exe, MSI, portable .exe (CPU and CUDA)
+#   Debian/Ubuntu: .deb (CPU and CUDA)
+#   Fedora/RHEL: .rpm, installed into a clean Fedora container to verify deps
+#   Linux portable: AppImage (CPU and CUDA)
+#   Arch Linux: binary .pkg.tar.zst repackaged in a clean Arch container
+#
+# Windows CUDA must be built on a Windows host: NVIDIA's toolkit does not
+# cross-compile from Linux.
 on:
   workflow_dispatch:
   push:
@@ -13,9 +21,46 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  version:
+    name: Verify version
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check version files match the tag
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg="$(node -p "require('./package.json').version")"
+          cargo="$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)"
+          conf="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+
+          if [[ "$pkg" != "$cargo" || "$pkg" != "$conf" ]]; then
+            echo "::error::Version mismatch: package.json=$pkg Cargo.toml=$cargo tauri.conf.json=$conf"
+            exit 1
+          fi
+
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            tag="${GITHUB_REF_NAME#v}"
+            if [[ "$tag" != "$pkg" ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match version $pkg"
+              exit 1
+            fi
+          fi
+
+          echo "version=$pkg" >> "$GITHUB_OUTPUT"
+
   windows:
-    name: Windows (${{ matrix.variant }})
+    name: Windows ${{ matrix.variant }}
+    needs: version
     runs-on: windows-2022
     strategy:
       fail-fast: false
@@ -43,6 +88,14 @@ jobs:
         with:
           key: windows-${{ matrix.variant }}
 
+      - name: Enable .NET Framework 3.5 for WiX
+        shell: pwsh
+        run: |
+          $feature = Get-WindowsOptionalFeature -Online -FeatureName NetFx3
+          if ($feature.State -ne 'Enabled') {
+            Enable-WindowsOptionalFeature -Online -FeatureName NetFx3 -All -NoRestart
+          }
+
       - name: Install CUDA Toolkit
         if: matrix.variant == 'cuda'
         uses: Jimver/cuda-toolkit@v0.2.36
@@ -54,28 +107,44 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build NSIS installer
+      - name: Build NSIS and MSI installers
         shell: bash
         env:
           CMAKE_GENERATOR: Ninja
           NVCC_PREPEND_FLAGS: "-Xcompiler=/Zc:preprocessor"
-        run: npm run tauri build -- --bundles nsis ${{ matrix.features }}
+        run: npm run tauri build -- --bundles nsis,msi ${{ matrix.features }}
 
-      - name: Rename artifact
+      - name: Collect artifacts
         shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          VARIANT: ${{ matrix.variant }}
         run: |
+          set -euo pipefail
+          mkdir -p dist
+
           for f in src-tauri/target/release/bundle/nsis/*-setup.exe; do
-            mv "$f" "${f%-setup.exe}-${{ matrix.variant }}-setup.exe"
+            cp "$f" "dist/VoiceFlow_${VERSION}_x64-${VARIANT}-setup.exe"
           done
+          for f in src-tauri/target/release/bundle/msi/*.msi; do
+            base="$(basename "$f" .msi)"
+            base="${base%_en-US}"
+            cp "$f" "dist/${base}-${VARIANT}.msi"
+          done
+          cp src-tauri/target/release/voiceflow-tauri.exe \
+            "dist/voiceflow-tauri-windows-x64-${VARIANT}.exe"
+
+          ls -lh dist
 
       - uses: actions/upload-artifact@v4
         with:
           name: VoiceFlow-windows-${{ matrix.variant }}
-          path: src-tauri/target/release/bundle/nsis/*.exe
+          path: dist/*
           if-no-files-found: error
 
   linux:
-    name: Linux (${{ matrix.variant }})
+    name: Linux ${{ matrix.variant }}
+    needs: version
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -85,6 +154,9 @@ jobs:
             features: ""
           - variant: cuda
             features: "--features cuda"
+    env:
+      # Use Ayatana's appindicator, available on current Debian/Ubuntu/Fedora.
+      TAURI_LINUX_AYATANA_APPINDICATOR: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -105,8 +177,12 @@ jobs:
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
             libgtk-3-dev \
-            libappindicator3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
+            libgdk-pixbuf2.0-bin \
+            libglib2.0-bin \
+            libfuse2 \
+            file \
             patchelf
 
       - name: Install CUDA Toolkit
@@ -120,26 +196,122 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build Debian package
-        run: npm run tauri build -- --bundles deb ${{ matrix.features }}
+      - name: Build Debian, RPM, and AppImage packages
+        run: npm run tauri build -- --bundles deb,rpm,appimage ${{ matrix.features }}
 
-      - name: Rename artifact
+      - name: Collect artifacts
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          VARIANT: ${{ matrix.variant }}
         run: |
-          for f in src-tauri/target/release/bundle/deb/*.deb; do
-            mv "$f" "${f%.deb}-${{ matrix.variant }}.deb"
-          done
+          set -euo pipefail
+          mkdir -p dist
+          cp src-tauri/target/release/bundle/deb/*.deb \
+            "dist/VoiceFlow_${VERSION}_amd64-${VARIANT}.deb"
+          cp src-tauri/target/release/bundle/rpm/*.rpm \
+            "dist/VoiceFlow-${VERSION}-1.x86_64-${VARIANT}.rpm"
+          cp src-tauri/target/release/bundle/appimage/*.AppImage \
+            "dist/VoiceFlow_${VERSION}_amd64-${VARIANT}.AppImage"
+          cp src-tauri/target/release/voiceflow-tauri \
+            "dist/voiceflow-tauri-linux-x86_64-${VARIANT}"
+          ls -lh dist
 
       - uses: actions/upload-artifact@v4
         with:
           name: VoiceFlow-linux-${{ matrix.variant }}
-          path: src-tauri/target/release/bundle/deb/*.deb
+          path: dist/*
           if-no-files-found: error
+
+  arch:
+    name: Arch ${{ matrix.variant }}
+    needs: [version, linux]
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: cpu
+          - variant: cuda
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoiceFlow-linux-${{ matrix.variant }}
+          path: artifacts
+
+      - name: Build binary package in Arch container
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          mkdir -p "release/arch-${VARIANT}"
+          chmod +x "artifacts/voiceflow-tauri-linux-x86_64-${VARIANT}"
+
+          docker run --rm \
+            -e VARIANT="$VARIANT" \
+            -v "$PWD:/work:ro" \
+            -v "$PWD/release/arch-${VARIANT}:/out" \
+            archlinux:latest \
+            bash -c '
+              set -euo pipefail
+              pacman -Syu --noconfirm --needed base-devel shadow
+              useradd -m builder
+
+              mkdir -p /tmp/build/src-tauri
+              cp -a /work/packaging /tmp/build/
+              cp /work/src-tauri/Cargo.toml /tmp/build/src-tauri/
+              cp -a /work/src-tauri/icons /tmp/build/src-tauri/
+              cp "/work/artifacts/voiceflow-tauri-linux-x86_64-${VARIANT}" \
+                /tmp/build/voiceflow-tauri
+              chmod +x /tmp/build/voiceflow-tauri
+              chown -R builder /tmp/build
+
+              su builder -c "cd /tmp/build && VOICEFLOW_BINARY=/tmp/build/voiceflow-tauri ./packaging/arch/build.sh ${VARIANT}"
+              cp /tmp/build/release/arch-"${VARIANT}"/*.pkg.tar.zst /out/
+            '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceFlow-arch-${{ matrix.variant }}
+          path: release/arch-${{ matrix.variant }}/*.pkg.tar.zst
+          if-no-files-found: error
+
+  fedora-rpm:
+    name: Verify Fedora RPM
+    needs: [version, linux]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: VoiceFlow-linux-*
+          path: packages
+          merge-multiple: true
+
+      - name: Install CPU RPM in a clean Fedora container
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD/packages:/packages:ro" \
+            fedora:latest \
+            bash -c '
+              set -euo pipefail
+              echo "== CUDA RPM requirements (not installed) =="
+              rpm -qpR /packages/VoiceFlow-*-cuda.rpm | sort
+
+              echo "== Installing CPU RPM =="
+              rpm -qpR /packages/VoiceFlow-*-cpu.rpm | sort
+              dnf -y --nogpgcheck install /packages/VoiceFlow-*-cpu.rpm
+              test -x /usr/bin/voiceflow-tauri
+              ldd /usr/bin/voiceflow-tauri | grep -q "libwebkit2gtk-4.1"
+              echo "Fedora RPM dependencies resolved successfully."
+            '
 
   release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, linux]
-    runs-on: ubuntu-latest
+    needs: [version, windows, linux, arch, fedora-rpm]
+    runs-on: ubuntu-22.04
     permissions:
       contents: write
     steps:
@@ -147,7 +319,21 @@ jobs:
         with:
           path: artifacts
 
+      - name: Collect assets and checksums
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find artifacts -type f -print0 | while IFS= read -r -d '' file; do
+            cp "$file" "dist/$(basename "$file")"
+          done
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
       - uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/**/*
+          name: VoiceFlow ${{ needs.version.outputs.version }}
+          files: dist/*
           generate_release_notes: true
+          fail_on_unmatched_files: true
+          make_latest: true

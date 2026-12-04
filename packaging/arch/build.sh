@@ -62,11 +62,15 @@ install -m644 "$script_dir/voiceflow.desktop" "$stage_dir/voiceflow.desktop"
 install -m644 "$root/src-tauri/icons/128x128.png" "$stage_dir/voiceflow-tauri.png"
 
 tar -C "$stage_dir" -czf "$work_dir/$tarball" .
-cp "$script_dir/$pkgbuild" "$work_dir/PKGBUILD"
+tarball_sha="$(sha256sum "$work_dir/$tarball" | cut -d' ' -f1)"
+sed \
+  -e "s/^pkgver=.*/pkgver=$version/" \
+  -e "s/^sha256sums=.*/sha256sums=('$tarball_sha')/" \
+  "$script_dir/$pkgbuild" > "$work_dir/PKGBUILD"
 
 (
   cd "$work_dir"
-  PKGDEST="$work_dir" makepkg --nodeps --noconfirm --skipinteg --cleanbuild --force
+  PKGDEST="$work_dir" makepkg --nodeps --noconfirm --cleanbuild --force
 )
 
 mkdir -p "$out_dir"
