@@ -238,6 +238,26 @@ jobs:
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
 
+      - name: Exclude the NVIDIA driver from AppImage bundling
+        if: matrix.variant == 'cuda'
+        run: |
+          set -euo pipefail
+          shim="$RUNNER_TEMP/ldd-shim"
+          mkdir -p "$shim"
+          cat > "$shim/ldd" <<'EOF'
+          #!/usr/bin/env bash
+          # linuxdeploy treats missing libraries as fatal, and the NVIDIA
+          # driver is provided by the host at runtime. Hide libcuda.so.1 from
+          # its dependency scan so the driver is never bundled.
+          set -o pipefail
+          output="$(/usr/bin/ldd "$@")"
+          status=$?
+          printf '%s\n' "$output" | grep -v 'libcuda\.so\.1' || true
+          exit "$status"
+          EOF
+          chmod +x "$shim/ldd"
+          echo "$shim" >> "$GITHUB_PATH"
+
       - name: Install frontend dependencies
         run: npm ci
 
