@@ -404,10 +404,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Re-runs must publish exactly the assets from this run, not leftovers
-          # from an earlier attempt.
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release delete "$GITHUB_REF_NAME" --yes
+          # This job does not check out the repository, so every gh command
+          # needs an explicit --repo. Re-runs must publish exactly the assets
+          # from this run, not leftovers from an earlier attempt.
+          if gh release view "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "$GITHUB_REF_NAME" \
+              --repo "$GITHUB_REPOSITORY" --yes
           fi
 
       - uses: softprops/action-gh-release@v2
@@ -417,3 +420,18 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           make_latest: true
+
+      - name: Verify release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          expected="$(cd dist && printf '%s\n' * | sort)"
+          actual="$(gh release view "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '.assets[].name' | sort)"
+          if [[ "$expected" != "$actual" ]]; then
+            echo "::error::Release assets do not match the files from this run"
+            diff <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") || true
+            exit 1
+          fi
