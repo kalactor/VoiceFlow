@@ -18,6 +18,7 @@
     "core:window:allow-set-focusable",
     "core:window:allow-unminimize",
     "core:window:allow-set-size",
-    "core:window:allow-set-position"
+    "core:window:allow-set-position",
+    "shell:allow-open"
   ]
 }

@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
 import { emit, listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-shell";
 import { createPortal } from "react-dom";
 import type { LucideIcon } from "lucide-react";
 import {
@@ -18,6 +20,7 @@ import {
   Palette,
   SlidersHorizontal,
   Info,
+  ExternalLink,
 } from "lucide-react";
 import HistoryPanel from "./HistoryPanel";
 import DictionaryPanel from "./DictionaryPanel";
@@ -242,6 +245,7 @@ export default function SettingsPage({
   const [preloadStatus, setPreloadStatus] = useState<string | null>(null);
   const [confirmDownload, setConfirmDownload] = useState<PendingConfirmation | null>(null);
   const [activeSection, setActiveSection] = useState<SectionKey>("general");
+  const [appVersion, setAppVersion] = useState("1.0.0");
   const [microphones, setMicrophones] = useState<MicrophoneInfo[]>([]);
   const [invokeError, setInvokeError] = useState<string | null>(null);
   const [modelStatus, setModelStatus] = useState<Record<string, ModelStatus>>({});
@@ -279,6 +283,10 @@ export default function SettingsPage({
       .catch(console.error);
 
     invoke<MicrophoneInfo[]>("get_microphones").then(setMicrophones).catch(console.error);
+
+    // Read the version from the bundle metadata so About always matches the
+    // installed build instead of drifting from a hardcoded string.
+    getVersion().then(setAppVersion).catch(console.error);
   }, []);
 
   /* ── Model status: fetch on section open + refresh on download events ── */
@@ -1231,7 +1239,9 @@ export default function SettingsPage({
                     />
                     <div>
                       <h2 className="text-headline-sm font-bold text-on-surface">VoiceFlow</h2>
-                      <p className="text-caption text-text-faint">v1.0.0 · Local voice dictation</p>
+                      <p className="text-caption text-text-faint">
+                        v{appVersion} · Local voice dictation
+                      </p>
                     </div>
                   </div>
                   <p
@@ -1241,6 +1251,30 @@ export default function SettingsPage({
                     VoiceFlow transcribes your voice locally using Whisper. No audio leaves your
                     machine.
                   </p>
+                  <div
+                    className="flex flex-col gap-2 pt-3"
+                    style={{ borderTop: "1px solid var(--border-subtle)" }}
+                  >
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="text-caption text-text-faint">Developer</span>
+                      <span className="text-caption font-medium text-on-surface">Amit Kumar</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="text-caption text-text-faint">Portfolio</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          open("https://amityadav.in").catch(console.error);
+                        }}
+                        className="text-caption font-medium inline-flex items-center gap-1 no-drag transition hover:brightness-110"
+                        style={{ color: "var(--accent)" }}
+                        title="Open amityadav.in in your browser"
+                      >
+                        amityadav.in
+                        <ExternalLink size={12} aria-hidden />
+                      </button>
+                    </div>
+                  </div>
                 </GlassCard>
 
                 <GlassCard prominent>
