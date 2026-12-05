@@ -30,7 +30,7 @@ esac
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$script_dir/../.." && pwd)"
-binary="${VOICEFLOW_BINARY:-$root/src-tauri/target/release/voiceflow-tauri}"
+binary="${VOICEFLOW_BINARY:-$root/src-tauri/target/release/voiceflow}"
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/src-tauri/Cargo.toml" | head -1)"
 out_dir="$root/release/arch-$variant"
@@ -57,9 +57,9 @@ fi
 rm -rf "$work_dir"
 mkdir -p "$stage_dir"
 
-install -m755 "$binary" "$stage_dir/voiceflow-tauri"
+install -m755 "$binary" "$stage_dir/voiceflow"
 install -m644 "$script_dir/voiceflow.desktop" "$stage_dir/voiceflow.desktop"
-install -m644 "$root/src-tauri/icons/128x128.png" "$stage_dir/voiceflow-tauri.png"
+install -m644 "$root/src-tauri/icons/128x128.png" "$stage_dir/voiceflow.png"
 
 tar -C "$stage_dir" -czf "$work_dir/$tarball" .
 tarball_sha="$(sha256sum "$work_dir/$tarball" | cut -d' ' -f1)"

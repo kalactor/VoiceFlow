@@ -33,13 +33,13 @@ copy_artifacts() {
     cp src-tauri/target/release/bundle/appimage/VoiceFlow_"$version"_amd64.AppImage \
       "$out/VoiceFlow_${version}_amd64-$variant.AppImage"
   fi
-  cp src-tauri/target/release/voiceflow-tauri "$out/voiceflow-tauri"
+  cp src-tauri/target/release/voiceflow "$out/voiceflow"
 }
 
 echo "==> CPU build"
 npm run tauri build -- --bundles "$bundles"
 copy_artifacts cpu
-VOICEFLOW_BINARY="$root/release/linux-cpu/voiceflow-tauri" \
+VOICEFLOW_BINARY="$root/release/linux-cpu/voiceflow" \
   ./packaging/arch/build.sh cpu
 
 echo "==> CUDA build"

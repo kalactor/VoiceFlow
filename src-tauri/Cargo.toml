@@ -1,5 +1,5 @@
 [package]
-name = "voiceflow-tauri"
+name = "voiceflow"
 version = "1.0.0"
 description = "VoiceFlow - Voice dictation utility"
 authors = ["VoiceFlow"]

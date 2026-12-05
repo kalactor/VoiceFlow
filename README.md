@@ -63,7 +63,7 @@ A fast, lightweight desktop voice dictation utility built with **Tauri v2**, **R
 ## Project Structure
 
 ```text
-voiceflow-tauri/
+VoiceFlow/
 ├── src/                          # React frontend
 │   ├── App.tsx                   # Window router (main / overlay)
 │   ├── main.tsx                  # Entry point
@@ -170,6 +170,9 @@ release contains CPU and NVIDIA CUDA builds for all supported formats:
 | Debian / Ubuntu x64 | `.deb`, AppImage | same |
 | Fedora / RHEL x64 | `.rpm` (dependency-checked in a clean Fedora container) | same |
 | Arch Linux x64 | binary `voiceflow-*.pkg.tar.zst` | binary `voiceflow-cuda-*.pkg.tar.zst` |
+
+All packages install the executable as `voiceflow` (on Linux,
+`/usr/bin/voiceflow`).
 
 Local builds are collected under `release/` (ignored by git). Build the Linux
 packages (Debian, RPM, Arch, checksums) in one pass:
@@ -348,11 +351,11 @@ drive the running tray app — works on Sway/River too:
 
 ```ini
 # hyprland.conf — toggle mode (press to start, press again to stop):
-bind = SUPER, V, exec, voiceflow-tauri --toggle-record
+bind = SUPER, V, exec, voiceflow --toggle-record
 
 # Hold mode without portal (press … release):
-bind  = SUPER, V, exec, voiceflow-tauri --start-recording
-bindr = SUPER, V, exec, voiceflow-tauri --stop-recording
+bind  = SUPER, V, exec, voiceflow --start-recording
+bindr = SUPER, V, exec, voiceflow --stop-recording
 ```
 
 Available flags: `--toggle-record`, `--start-recording`,
@@ -361,7 +364,7 @@ carrying a flag boots normally).
 
 ### Hyprland window rules (recording overlay)
 
-The overlay (title `VoiceFlow Overlay`, class `voiceflow-tauri`, 200×44
+The overlay (title `VoiceFlow Overlay`, class `voiceflow`, 200×44
 pill) cannot pin itself on Wayland (`always_on_top` / `set_position` are
 no-ops) — pin it from the compositor side so it floats above the focused
 window while recording.
@@ -374,7 +377,7 @@ window while recording.
 > otherwise draw a box around the pill.
 
 Match on the **title** (`VoiceFlow Overlay`) — the overlay and the main
-Settings window share the class `voiceflow-tauri`, so a class-only rule
+Settings window share the class `voiceflow`, so a class-only rule
 would wrongly float/unfocus Settings too. The title is unique to the pill.
 
 #### Lua config (Hyprland 0.55+)

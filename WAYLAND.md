@@ -146,7 +146,7 @@ Goal: recording starts/stops from a global hotkey on Wayland.
 > show/hide on Wayland (`platform::overlay_uses_show_hide`, `hide_overlay`)
 > instead of move/park/position; verified live via `hyprctl clients`:
 > absent before recording, present during (`title: VoiceFlow Overlay`,
-> `class: voiceflow-tauri`), absent after — including a reuse cycle.
+> `class: voiceflow`), absent after — including a reuse cycle.
 > Tray needed no code (already dynamic cross-platform; hosting docs in
 > README). `wdotool` re-checked 2026-09-07: v0.5.3, "early but usable",
 > KDE/GNOME backends still experimental — stays watch-only, current

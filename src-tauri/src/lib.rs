@@ -1194,7 +1194,7 @@ fn handle_shortcut_released(app: &tauri::AppHandle) {
     }
 }
 
-/// Compositor-bind toggle (`voiceflow-tauri --toggle-record`): starts when
+/// Compositor-bind toggle (`voiceflow --toggle-record`): starts when
 /// idle, stops when recording — mode-agnostic, unlike the hotkey path
 /// (which only toggle-stops in Toggle mode).
 fn toggle_recording(app: &tauri::AppHandle) {
@@ -1208,7 +1208,7 @@ fn toggle_recording(app: &tauri::AppHandle) {
 }
 
 /// Single-instance CLI surface for compositor-native binds, e.g.
-/// Hyprland `bind = SUPER, V, exec, voiceflow-tauri --toggle-record`.
+/// Hyprland `bind = SUPER, V, exec, voiceflow --toggle-record`.
 /// Runs in the already-running instance (the plugin forwards `args` to it).
 /// Returns true when a flag was consumed — the caller then skips the
 /// show-settings behavior. A cold start carrying a flag boots normally.

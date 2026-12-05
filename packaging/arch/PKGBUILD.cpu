@@ -31,11 +31,10 @@ source=("voiceflow-${pkgver}-x86_64.tar.gz")
 sha256sums=('SKIP')
 
 package() {
-  install -Dm755 "$srcdir/voiceflow-tauri" "$pkgdir/usr/bin/voiceflow-tauri"
-  ln -s voiceflow-tauri "$pkgdir/usr/bin/voiceflow"
+  install -Dm755 "$srcdir/voiceflow" "$pkgdir/usr/bin/voiceflow"
 
   install -Dm644 "$srcdir/voiceflow.desktop" \
     "$pkgdir/usr/share/applications/voiceflow.desktop"
-  install -Dm644 "$srcdir/voiceflow-tauri.png" \
-    "$pkgdir/usr/share/icons/hicolor/128x128/apps/voiceflow-tauri.png"
+  install -Dm644 "$srcdir/voiceflow.png" \
+    "$pkgdir/usr/share/icons/hicolor/128x128/apps/voiceflow.png"
 }

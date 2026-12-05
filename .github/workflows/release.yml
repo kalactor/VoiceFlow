@@ -142,8 +142,8 @@ jobs:
             base="${base%_en-US}"
             cp "$f" "upload/${base}-${VARIANT}.msi"
           done
-          cp src-tauri/target/release/voiceflow-tauri.exe \
-            "upload/voiceflow-tauri-windows-x64-${VARIANT}.exe"
+          cp src-tauri/target/release/voiceflow.exe \
+            "upload/voiceflow-windows-x64-${VARIANT}.exe"
 
           ls -lh upload
 
@@ -282,8 +282,8 @@ jobs:
             "upload/VoiceFlow-${VERSION}-1.x86_64-${VARIANT}.rpm"
           cp src-tauri/target/release/bundle/appimage/*.AppImage \
             "upload/VoiceFlow_${VERSION}_amd64-${VARIANT}.AppImage"
-          cp src-tauri/target/release/voiceflow-tauri \
-            "upload/voiceflow-tauri-linux-x86_64-${VARIANT}"
+          cp src-tauri/target/release/voiceflow \
+            "upload/voiceflow-linux-x86_64-${VARIANT}"
           ls -lh upload
 
       - uses: actions/upload-artifact@v4
@@ -316,7 +316,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "release/arch-${VARIANT}"
-          chmod +x "artifacts/voiceflow-tauri-linux-x86_64-${VARIANT}"
+          chmod +x "artifacts/voiceflow-linux-x86_64-${VARIANT}"
 
           docker run --rm \
             -e VARIANT="$VARIANT" \
@@ -332,12 +332,12 @@ jobs:
               cp -a /work/packaging /tmp/build/
               cp /work/src-tauri/Cargo.toml /tmp/build/src-tauri/
               cp -a /work/src-tauri/icons /tmp/build/src-tauri/
-              cp "/work/artifacts/voiceflow-tauri-linux-x86_64-${VARIANT}" \
-                /tmp/build/voiceflow-tauri
-              chmod +x /tmp/build/voiceflow-tauri
+              cp "/work/artifacts/voiceflow-linux-x86_64-${VARIANT}" \
+                /tmp/build/voiceflow
+              chmod +x /tmp/build/voiceflow
               chown -R builder /tmp/build
 
-              su builder -c "cd /tmp/build && VOICEFLOW_BINARY=/tmp/build/voiceflow-tauri ./packaging/arch/build.sh ${VARIANT}"
+              su builder -c "cd /tmp/build && VOICEFLOW_BINARY=/tmp/build/voiceflow ./packaging/arch/build.sh ${VARIANT}"
               cp /tmp/build/release/arch-"${VARIANT}"/*.pkg.tar.zst /out/
             '
 
@@ -372,8 +372,8 @@ jobs:
               echo "== Installing CPU RPM =="
               rpm -qpR /packages/VoiceFlow-*-cpu.rpm | sort
               dnf -y --nogpgcheck install /packages/VoiceFlow-*-cpu.rpm
-              test -x /usr/bin/voiceflow-tauri
-              ldd /usr/bin/voiceflow-tauri | grep -q "libwebkit2gtk-4.1"
+              test -x /usr/bin/voiceflow
+              ldd /usr/bin/voiceflow | grep -q "libwebkit2gtk-4.1"
               echo "Fedora RPM dependencies resolved successfully."
             '
 

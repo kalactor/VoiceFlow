@@ -71,7 +71,7 @@ pub fn ensure_desktop_file() {
         return;
     };
     let exe = std::env::current_exe().map_or_else(
-        |_| "voiceflow-tauri".to_string(),
+        |_| "voiceflow".to_string(),
         |p| p.display().to_string(),
     );
     let contents = format!(
@@ -357,7 +357,7 @@ fn is_superseded(app: &AppHandle, generation: u64) -> bool {
 fn fallback_to_plugin(app: &AppHandle, hotkey: &str) {
     if let Err(e) = crate::register_recording_shortcut(app, hotkey) {
         tracing::warn!("plugin fallback also failed for '{hotkey}': {e}. \
-            Use compositor-native binds with `voiceflow-tauri --toggle-record` (see README).");
+            Use compositor-native binds with `voiceflow --toggle-record` (see README).");
     } else {
         tracing::info!("plugin fallback registered '{hotkey}' (XWayland mode)");
     }
