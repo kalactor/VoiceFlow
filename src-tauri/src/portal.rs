@@ -32,13 +32,23 @@ pub const PORTAL_SHORTCUT_ID: &str = "voiceflow-record";
 /// `<id>.desktop` file name) — the portal keys permissions off it.
 pub const PORTAL_APP_ID: &str = "com.voiceflow.app";
 
+/// Whether `contents` looks like the desktop entry written by
+/// [`ensure_desktop_file`] (rather than a packaged or hand-written file).
+fn is_generated_desktop_entry(contents: &str) -> bool {
+    contents.contains("NoDisplay=true") && contents.contains("Comment=VoiceFlow voice dictation")
+}
+
 /// Ensure `<app-id>.desktop` exists so the portal can resolve app info.
 /// Packaged installs ship their own; from-source/dev runs don't, and newer
 /// portals refuse `Register` without one ("App info not found"). Mirrors
 /// the Kando approach: a `NoDisplay=true` entry (stays out of launchers
 /// but remains resolvable — `Hidden=true` entries are skipped by the
-/// lookup) with `Exec` pointing at the running binary. Never overwrites an
-/// existing file.
+/// lookup) with `Exec` pointing at the running binary.
+///
+/// An existing file is left alone unless it is the entry this function
+/// generated earlier and its `Exec` now points at a different binary (for
+/// example after the executable was renamed). That keeps hand-written or
+/// packaged entries untouched while letting source builds self-heal.
 pub fn ensure_desktop_file() {
     let filename = format!("{PORTAL_APP_ID}.desktop");
     let data_dirs = std::env::var_os("XDG_DATA_HOME")
@@ -55,9 +65,6 @@ pub fn ensure_desktop_file() {
             d
         })
         .collect::<Vec<_>>();
-    if data_dirs.iter().any(|p| p.is_file()) {
-        return;
-    }
     // Also respect system-installed entries.
     for dir in ["/usr/share/applications", "/usr/local/share/applications"] {
         let mut p = std::path::PathBuf::from(dir);
@@ -66,14 +73,13 @@ pub fn ensure_desktop_file() {
             return;
         }
     }
-    let Some(target) = data_dirs.into_iter().next() else {
+    let existing = data_dirs.iter().find(|p| p.is_file()).cloned();
+    let Some(target) = existing.or_else(|| data_dirs.into_iter().next()) else {
         tracing::warn!("portal: cannot resolve applications dir for desktop file");
         return;
     };
-    let exe = std::env::current_exe().map_or_else(
-        |_| "voiceflow".to_string(),
-        |p| p.display().to_string(),
-    );
+    let exe = std::env::current_exe()
+        .map_or_else(|_| "voiceflow".to_string(), |p| p.display().to_string());
     let contents = format!(
         "[Desktop Entry]\n\
          Type=Application\n\
@@ -85,6 +91,23 @@ pub fn ensure_desktop_file() {
          Categories=Utility;\n\
          NoDisplay=true\n"
     );
+    if target.is_file() {
+        match std::fs::read_to_string(&target) {
+            Ok(current) => {
+                if !is_generated_desktop_entry(&current) || current == contents {
+                    return;
+                }
+                tracing::info!(
+                    "portal: refreshing generated desktop entry at {}",
+                    target.display()
+                );
+            }
+            Err(e) => {
+                tracing::warn!("portal: cannot read existing desktop file: {e}");
+                return;
+            }
+        }
+    }
     if let Some(parent) = target.parent() {
         if std::fs::create_dir_all(parent).is_err() {
             tracing::warn!("portal: cannot create applications dir");
@@ -394,5 +417,27 @@ mod tests {
     fn empty_segments_ignored() {
         assert_eq!(hotkey_to_portal_trigger("Ctrl++F12"), "CTRL+F12");
         assert_eq!(hotkey_to_portal_trigger(""), "");
+    }
+
+    #[test]
+    fn generated_desktop_entry_is_recognized() {
+        let generated = "[Desktop Entry]\n\
+             Type=Application\n\
+             Name=VoiceFlow\n\
+             Comment=VoiceFlow voice dictation\n\
+             Exec=/usr/bin/voiceflow\n\
+             NoDisplay=true\n";
+        assert!(is_generated_desktop_entry(generated));
+    }
+
+    #[test]
+    fn packaged_desktop_entry_is_not_recognized_as_generated() {
+        let packaged = "[Desktop Entry]\n\
+             Type=Application\n\
+             Name=VoiceFlow\n\
+             Comment=Local voice dictation\n\
+             Exec=voiceflow\n\
+             StartupWMClass=voiceflow\n";
+        assert!(!is_generated_desktop_entry(packaged));
     }
 }

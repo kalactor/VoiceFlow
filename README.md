@@ -380,6 +380,13 @@ Match on the **title** (`VoiceFlow Overlay`) — the overlay and the main
 Settings window share the class `voiceflow`, so a class-only rule
 would wrongly float/unfocus Settings too. The title is unique to the pill.
 
+> **Upgrading from an older build?** The window class changed from
+> `voiceflow-tauri` to `voiceflow` when the executable was renamed. A rule
+> that still matches the old class silently stops applying, so Hyprland
+> tiles the overlay as a normal window instead of a floating pill. Match on
+> the title as shown below (recommended), or update the class to
+> `^voiceflow$`.
+
 #### Lua config (Hyprland 0.55+)
 
 Since Hyprland 0.55 the config is Lua (`hyprland.lua`, `hl.*` API). Each
@@ -966,6 +973,19 @@ On Sway/river (no GlobalShortcuts portal), use compositor-native binds with
 - The log shows `paste: attempting backend=…` and `paste: succeeded …`. If
   every backend fails, the transcript stays on the clipboard and the overlay
   tells you to paste manually.
+
+### Overlay opens as a normal tiled window (Linux)
+
+The overlay is a 200×44 window, so on tiling compositors it needs a rule to
+float, pin, and unfocus it. If it suddenly appears as a regular window,
+check that the rule still matches the app after an upgrade: the window
+class is `voiceflow` (it was `voiceflow-tauri` before the executable was
+renamed), and the title is `VoiceFlow Overlay`. Matching the title alone is
+the most stable option. Verify while recording with:
+
+```bash
+hyprctl clients | grep -A2 -i voiceflow
+```
 
 ### Overlay is transparent, ghosted, or square (Linux)
 
